@@ -99,7 +99,7 @@ function rectSlots(n, x0, x1, y0, y1) {
 }
 function applyDims() { MAP = MAPDIM[mapId][0] * mapScale; MAPH = MAPDIM[mapId][1] * mapScale; }
 
-const SPEED = 300, TICK = 30, MAX_PLAYERS = 50, MAX_SOCKETS = 200, MAX_PER_IP = 8, AUTH_TIMEOUT = Number(process.env.AUTH_TIMEOUT_MS) || 20000, RATE_PER_S = 100, RATE_BURST = 200, PROTO = 2;
+const SPEED = 300, TICK = 30, MAX_PLAYERS = 50, MAX_SOCKETS = 200, MAX_PER_IP = 8, AUTH_TIMEOUT = Number(process.env.AUTH_TIMEOUT_MS) || 20000, RATE_PER_S = 100, RATE_BURST = 200, PROTO = 3, INPUT_STALE = 1500;
 const TRUST_PROXY = process.env.TRUST_PROXY !== '0';
 const ipConns = new Map();
 function clientIp(req) {
@@ -264,7 +264,7 @@ function startRound() {
     if (gameMode !== 'ffa') { const side = order.filter(q => q.team === p.team); a = (p.team === 1 ? Math.PI : 0) + (side.indexOf(p) - (side.length - 1) / 2) * 0.45; }
     p.lx = p.x; p.ly = p.y;
     { const sp = rectPos.get(p) || ringPos(a, 0.92); p.x = sp.x; p.y = sp.y; }
-    p.dx = p.dy = 0; p.role = 1; p.inRound = true; p.ready = false; p.deathOrder = 0; p.hist = [];
+    if (p.ai) p.dx = p.dy = 0; p.role = 1; p.inRound = true; p.ready = false; p.deathOrder = 0; p.hist = [];
     resetCombat(p);
     if (bossMult && p.id === bossId) { p.pw = Math.min(bossMult, BOSS_CAP.dmg); p.bm = Math.min(bossMult, BOSS_CAP.spd); p.mh = p.hp = Math.round(p.mh * (parts.length - 1) * 2); }
   });
@@ -293,7 +293,7 @@ function endRound(winner, tied, teamWin, draw) {
   for (const q of [...players.values()]) if (q.skel) { players.delete(q.id); broadcast({ t: 'leave', id: q.id }); }
   for (const p of players.values()) {
     if (p.inRound) { p.x = p.lx; p.y = p.ly; }
-    p.role = 0; p.inRound = false; p.ready = !!p.ai; p.dx = p.dy = 0; p.hist = [];
+    p.role = 0; p.inRound = false; p.ready = !!p.ai; if (p.ai) p.dx = p.dy = 0; p.hist = [];
     resetCombat(p);
     if (p.ai && p.aiRand) { p.cls = randClass(p.cls); resetCombat(p); }
   }
@@ -518,7 +518,7 @@ const GUMIHO = {
   atk: { range: 3.5 * RADPX, speed: 1020, radius: 30 },
   fire: { chance: 1.0, max: 5, pick: 55, lift: 25 },
   eff: { dmg: 120, ms: 2000, radius: 2 * RADPX },
-  Q: { cd: 10000 },
+  Q: { cd: 6000 },
   E: { cd: 12000, pullMs: 500, dmg: 55, rad: 0.6 * RADPX },
   R: { cd: 25000, radius: 2.5 * RADPX, ms: 2500, speed: 0.7, stop: 45 }
 };
@@ -2681,10 +2681,10 @@ function reaperSkill(p, k, m, now) {
 }
 // ---- Azure Dragon ----
 const AZ = {
-  gMax: 5000, g0: 0, dmgPer: 0.0002,
-  chain: { th: 1250, r: 1, max: 5, mul: 0.6, bonus: 0.5 },
-  Q: { cd: 12000, air: 3000, dmg: 300, r: 1.5, r2: 3, th2: 2500, spd: 1.4, spd2: 1.5, stun: 1000 },
-  E: { cd: 8000, cdMiss: 500, dist: 1.5 * RADPX, dashMs: 200, hit: 56, dmg: 150, stun: 500, stun2: 1000, th: 3750 },
+  gMax: 3500, g0: 0, dmgPer: 0.0002,
+  chain: { th: 875, r: 1, max: 5, mul: 0.6, bonus: 0.5 },
+  Q: { cd: 12000, air: 3000, dmg: 200, r: 1.5, r2: 3, th2: 1750, spd: 1.4, spd2: 1.5, stun: 1000 },
+  E: { cd: 8000, cdMiss: 500, dist: 1.5 * RADPX, dashMs: 200, hit: 56, dmg: 150, stun: 500, stun2: 1000, th: 2625 },
   R: { ms: 15000, shield: 3000, spd: 1.4, atkCd: 700, hrAdd: 7.5 },
   beam: { r: 4, dmg: 160, hw: 0.45 }, strike: { n: 4, step: 1, gap: 200, r: 2, dmg: 150 }, pad: 12
 };
@@ -2693,8 +2693,8 @@ const AZ_INFO = {
   style: '번개를 다루는 푸른 용. 여의주에 피해를 모을수록 스킬이 강해지고, 가득 차면 용의 근원으로 각성합니다.',
   skb: ['🌩️', '⚡', '🌀'],
   skills: [
-    { icon: '🔮', name: '여의주', key: '패시브', types: ['magic', 'buff'], desc: '피해를 줄 때마다 입힌 피해량만큼 게이지 충전(최대 5,000, 게임 시작 시 0). 게이지 1당 모든 스킬 피해 +0.02%p. 25%(1,250~): 연쇄 번개 – 일반 공격 적중 시 대상 1 radpx 내 적에게 최대 5명까지 연쇄(이전 피해의 60%), 추가로 50% 피해의 연쇄 번개가 주변 적에게 발동하고 적중한 적에게서 다시 연쇄. 50%(2,500~): 등천 착지 반경 3 radpx, 공중 이동 속도 50%. 75%(3,750~): 경공 기절 1초. 100%(5,000): 각성 사용 가능.' },
-    { icon: '🌩️', name: '등천', key: 'Q · 12초', types: ['magic', 'cc', 'def'], desc: '화면 밖까지 도약. 3초간 모든 공격·피해에 면역, 이동 속도 +40%, 공격·스킬 불가. 바닥의 표식이 현재 위치를 따라다니며, 3초 뒤 그 위치로 내리꽂아 반경 1.5 radpx 적에게 마법 피해 300과 1초 기절.' },
+    { icon: '🔮', name: '여의주', key: '패시브', types: ['magic', 'buff'], desc: '피해를 줄 때마다 입힌 피해량만큼 게이지 충전(최대 3,500, 게임 시작 시 0). 게이지 1당 모든 스킬 피해 +0.02%p. 25%(875~): 연쇄 번개 – 일반 공격 적중 시 대상 1 radpx 내 적에게 최대 5명까지 연쇄(이전 피해의 60%), 추가로 50% 피해의 연쇄 번개가 주변 적에게 발동하고 적중한 적에게서 다시 연쇄. 50%(1,750~): 등천 착지 반경 3 radpx, 공중 이동 속도 50%. 75%(2,625~): 경공 기절 1초. 100%(3,500): 각성 사용 가능.' },
+    { icon: '🌩️', name: '등천', key: 'Q · 12초', types: ['magic', 'cc', 'def'], desc: '화면 밖까지 도약. 3초간 모든 공격·피해에 면역, 이동 속도 +40%, 공격·스킬 불가. 바닥의 표식이 현재 위치를 따라다니며, 3초 뒤 그 위치로 내리꽂아 반경 1.5 radpx 적에게 마법 피해 200과 1초 기절.' },
     { icon: '⚡', name: '경공', key: 'E · 8초', types: ['magic', 'cc', 'util'], desc: '바라보는 방향으로 1.5 radpx 돌진. 경로의 적에게 마법 피해 150과 0.5초 기절. 적중하지 못하면 쿨타임이 0.5초로 감소.' },
     { icon: '🌀', name: '각성', key: 'R · 쿨타임 없음', types: ['buff'], desc: '여의주 게이지가 가득 찼을 때 사용. 15초간 용의 근원 형태로 변신: 보호막 3,000, 이동 속도 +40%, 공중에 뜨거나 밀려나지 않음. 일반 공격 반경 2 radpx, 공격 간격 0.7초, 피격 판정 1.5배. 종료 시 게이지 0.' }
   ]
@@ -2938,10 +2938,13 @@ wss.on('connection', (ws, req) => {
   ws.on('message', raw => {
     const tn = Date.now();
     p.tok = Math.min(RATE_BURST, (p.tok === undefined ? RATE_BURST : p.tok) + (tn - (p.tokT || tn)) / 1000 * RATE_PER_S); p.tokT = tn;
-    if (p.tok < 1) { if ((p.flood = (p.flood || 0) + 1) > 400) { try { ws.close(); } catch (e) {} } return; }
-    p.tok -= 1; if (p.tok > RATE_BURST / 2) p.flood = 0;
+    let lim = false;
+    if (p.tok < 1) { lim = true; if ((p.flood = (p.flood || 0) + 1) > 400) { try { ws.close(); } catch (e) {} return; } }
+    else { p.tok -= 1; if (p.tok > RATE_BURST / 2) p.flood = 0; }
+    if (lim && raw.length > 80) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
+    if (lim && m.t !== 'input') return;
     if (m.rt !== undefined) m.rt = Math.min(Math.max(0, Number(m.rt) || 0), (p.rtt || 80) + 40);
     for (const k of ['x', 'y', 'cx', 'cy']) if (m[k] !== undefined) { const v = Number(m[k]); m[k] = Number.isFinite(v) ? Math.max(-300, Math.min(MAP + 300, v)) : undefined; }
     if (m.t === 'signup' || m.t === 'login' || m.t === 'resume' || m.t === 'guest') {
@@ -2956,7 +2959,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'ping') { send(ws, { t: 'pong', c: m.c }); return; }
     if (!p.joined) return;
     if (m.t === 'input') {
-      p.dx = Math.sign(Number(m.dx) || 0); p.dy = Math.sign(Number(m.dy) || 0);
+      p.dx = Math.sign(Number(m.dx) || 0); p.dy = Math.sign(Number(m.dy) || 0); p.inAt = tn;
       if (m.a !== undefined) setAim(p, Number(m.a));
     } else if (m.t === 'aim') {
       setAim(p, Number(m.a));
@@ -2966,7 +2969,7 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'class') {
       if ((phase === 'lobby' || p.role === 2 || p.obs) && CLASS_LIST.includes(m.cls)) {
         if (!clsOk(p, m.cls)) { send(ws, { t: 'cbuy', ok: 0, msg: ADMIN_ONLY.has(m.cls) ? '선택할 수 없는 클래스입니다.' : '잠긴 클래스입니다. 클래스 선택창에서 해금해 주세요.', cls: m.cls }); sendCinfo(p); }
-        else { p.cls = m.cls; resetCombat(p); }
+        else { const hp0 = p.hp, spec = p.role === 2; p.cls = m.cls; resetCombat(p); if (spec) { p.role = 2; p.hp = Math.min(hp0, p.mh); p.dx = p.dy = 0; p.moving = false; p.dash = null; } }
       }
     } else if (m.t === 'mode') {
       if (p.user === ADMIN_ID && phase === 'lobby' && (m.m === 'ffa' || m.m === 'team' || m.m === 'boss') && m.m !== gameMode) {
@@ -3081,6 +3084,7 @@ setInterval(() => {
   for (const p of players.values()) {
     if (!p.joined) continue;
     let { dx, dy } = p;
+    if ((dx || dy) && p.ws && !p.ai && !p.skel && now - (p.inAt || 0) > INPUT_STALE) { p.dx = p.dy = dx = dy = 0; }
     if (p.role === 2 || now < p.stunUntil || now < p.charmUntil) { dx = dy = 0; p.chargeStart = 0; }
     if (p.dash) {
       const D = p.dash;
