@@ -305,7 +305,7 @@ body.mob #clBody{height:110px}
 <div id="authErr"></div>
 <button id="authGo">로그인</button><div id="guestLink" role="button" tabindex="0">게스트로 입장</div></form></div>
 <script>
-const PROTO_V=2;let glowOff=false,slowN=0,fastN=0;const GL=n=>glowOff?0:n;
+const PROTO_V=3;let glowOff=false,slowN=0,fastN=0;const GL=n=>glowOff?0:n;
 let W=1254,WH=1254,mapScale=1;const W0=1254,PX=5,MD=[[1254,1254],[1254,1254],[1536,1024]];
 function setWorld(sc){sc=sc||1;mapScale=sc;W=MD[mapId][0]*sc;WH=MD[mapId][1]*sc;LB.x=W/2-140;resize();camX=W/2;camY=WH/2}
 const cv=document.getElementById('c'), hud=document.getElementById('hud');let ctx=cv.getContext('2d');
@@ -385,20 +385,20 @@ function addKill(m){const el=document.createElement('div'),ic=c=>CLS[c]?CLS[c][0
  killLogEl.appendChild(el);while(killLogEl.children.length>5)killLogEl.firstChild.remove();
  setTimeout(()=>{el.style.opacity=0;setTimeout(()=>el.remove(),500)},6000)}
 // ---- networking ----
-let ws,myId=null,joined=false,snapUntil=0,arena=null;
+let ws,myId=null,joined=false,snapUntil=0,arena=null,lastMsg=performance.now();
 let phase='lobby',roundLeft=0,roundEnd=0,myRole=0,snapNext=false,cdEnd=0,winnerText='',winnerUntil=0,myCls='',myForm='';
 let gcS={l:[],s:1,ch:0},celS={d:0,b:0};const skCd={Q:0,E:0,R:0},fxs=[],hits=[];let PRED={},pseq=0;const pend=new Map();let rv={n:0,i:0,live:0,blank:0,rlEnd:0};let stk={id:0,name:'',pl:0,hist:[]};
 let isAdmin=false,myTitles=[],myEq=null,gameMode='ffa',kickedFlag=false;const titleMap=new Map();
 const others=new Map(),bubbles=new Map();
 function connect(){
  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
- ws.onopen=()=>{hud.textContent='Connected';const tk=lsGet();if(tk&&!kicked){authBusy=true;authErr.textContent='자동 로그인 중…';ws.send(JSON.stringify({t:'resume',token:tk}))}};
+ ws.onopen=()=>{lastMsg=performance.now();lastSent='';hud.textContent='Connected';const tk=lsGet();if(tk&&!kicked){authBusy=true;authErr.textContent='자동 로그인 중…';ws.send(JSON.stringify({t:'resume',token:tk}))}};
  ws.onclose=()=>{pend.clear();hud.textContent='Disconnected – reconnecting…';others.clear();titleMap.clear();authBusy=false;authGo.disabled=false;
   if(isGuest){isGuest=false;joined=false;obs=false;resetTitles();login.style.display='flex';authErr.textContent='연결이 끊어져 게스트 세션이 종료되었습니다. 다시 입장해 주세요.'}
   if(!kickedFlag)setTimeout(connect,1500)};
- ws.onmessage=e=>{const m0=JSON.parse(e.data);if(m0.t==='ev'){for(const x of m0.l)hm(x)}else hm(m0)};
+ ws.onmessage=e=>{lastMsg=performance.now();const m0=JSON.parse(e.data);if(m0.t==='ev'){for(const x of m0.l)hm(x)}else hm(m0)};
  function hm(m){
-  if(m.t==='hello'){if(m.v!==PROTO_V){try{if(!sessionStorage.getItem('pv')){sessionStorage.setItem('pv','1');location.reload();return}}catch(err){}}myId=m.id;roundMs=m.rt||roundMs;arena=m.arena;mapId=m.map||0;setWorld(m.scale);gameMode=m.mode||'ffa';bg=bgs[mapId];PRED=m.pred||{};pend.clear()}
+  if(m.t==='hello'){if(m.v!==PROTO_V){try{if(!sessionStorage.getItem('pv')){sessionStorage.setItem('pv','1');location.reload();return}}catch(err){}}myId=m.id;lastSent='';roundMs=m.rt||roundMs;arena=m.arena;mapId=m.map||0;setWorld(m.scale);gameMode=m.mode||'ffa';bg=bgs[mapId];PRED=m.pred||{};pend.clear()}
   else if(m.t==='mode'){gameMode=m.m}
   else if(m.t==='rtime'){roundMs=m.ms;rtDirty=false;if(m.err)toast('게임 시간을 설정할 수 없습니다. (로비에서만, 10초~60분)');rtRender(true)}
   else if(m.t==='reap'){mySouls=m.s||[];mySoulQ=m.q||[];skIcons()}
@@ -544,8 +544,9 @@ function updateAim(o){
  const n=performance.now();
  if(Math.abs(angDiff(myAim,aimSent))>.03&&n-aimSentT>45){aimSent=myAim;aimSentT=n;tx({t:'aim',a:+myAim.toFixed(3)})}
 }
-function sendInput(){const dx=(keys.d?1:0)-(keys.a?1:0),dy=(keys.s?1:0)-(keys.w?1:0),k=dx+','+dy;
- if(k!==lastSent&&ws.readyState===1){lastSent=k;ws.send(JSON.stringify({t:'input',dx,dy,a:+myAim.toFixed(3)}))}}
+let zeroUntil=0;
+function sendInput(force){if(ws.readyState!==1)return;const dx=(keys.d?1:0)-(keys.a?1:0),dy=(keys.s?1:0)-(keys.w?1:0),k=dx+','+dy,n=performance.now();
+ if(k!==lastSent||(force===true&&(k!=='0,0'||n<zeroUntil))){if(k!==lastSent&&k==='0,0')zeroUntil=n+1000;lastSent=k;ws.send(JSON.stringify({t:'input',dx,dy,a:+myAim.toFixed(3)}))}}
 function pressAtk(){if(myCls==='Archer'||myCls==='Reaper')archerPress();else{
   tx(Object.assign({t:'atk',a:+myAim.toFixed(3)},atkInfo()));const n=performance.now();if(n>=atkLocal){atkLocal=n+(ATK_CD[myCls]||600)/(1+((others.get(myId)||{}).as||0));localAttack()}}}
 function pressSkill(sk){if(myCls==='Reaper'&&sk==='Q')return;if(myCls==='PlumBlossom'){const n=performance.now(),rf=sk==='R'&&pbS&&pbS.re&&pbS.re.f-(n-pbT)>0;if(!rf){pbCmdK=sk;pbCmdSp=false;pbCmdEnd=n+(sk==='Q'?3000:PB_WIN);pbPadKey=''}tx(Object.assign({t:'skill',k:sk,a:+myAim.toFixed(3),mob:MOB?1:0},atkInfo(),(sk==='E'||sk==='R')&&mouseOn?{cx:Math.round(mWx),cy:Math.round(mWy)}:{}));return}if(myCls==='Gumiho'&&sk==='Q'&&foxes.some(f=>f.o===myId)&&!hoverFox())toast('Q: 커서를 여우불 위에 올려 주세요');
@@ -583,12 +584,14 @@ pmBoss.onclick=()=>{if(pmId)tx({t:'boss',id:pmId});pmHide()};
 pmBleed.onclick=()=>{if(pmId)tx({t:'bleed',id:pmId});pmHide()};
 pmTeams.onclick=e=>{const t=e.target.dataset&&e.target.dataset.t;if(t!==undefined&&pmId)tx({t:'team',id:pmId,team:+t});pmHide()};
 addEventListener('keydown',e=>{if(e.key==='Escape')pmHide()});
-const azG=document.createElement('div');azG.id='azG';azG.innerHTML='<div class="b"></div><div class="f"></div><span></span>';document.body.appendChild(azG);
+const AZ_MAX=3500;const azG=document.createElement('div');azG.id='azG';azG.innerHTML='<div class="b"></div><div class="f"></div><span></span>';document.body.appendChild(azG);
 const mapBtn=document.getElementById('mapBtn');mapBtn.onclick=()=>{tx({t:'map',id:(mapId+1)%MAPS.length});mapBtn.blur()};
 const SKB={Knight:['⚔️','💨','🗡️'],Archer:['🌧️','⚡','🐉'],Shielder:['📣','💥','📯'],Assassin:['🔪','👻','🌀'],Gumiho:['✨','💫','💗'],Lucifer:['☀️','🔥','⚖️'],'Lucifer:a':['🌟','⛪','🕊️'],'Lucifer:d':['💣','🩸','😈'],Gambler:['🔄','🎲','🔫'],SwordMaster:['🌙','💾','✨'],Tower:['💣','🔧','🛡️'],Financier:['📈','🛡️','🏦'],Gamer:['📋','🎁','💻'],Celestial:['🪐','⚪','🌌'],Reaper:['👻','☠️','⚰️'],Berserker:['🪓','💥','😡'],PlumBlossom:['🧘','🗡️','🌸']};
 function skIcons(){const ic=SKB[myForm?myCls+':'+myForm:myCls]||SKB[myCls];if(!ic)return;skillbar.querySelectorAll('.sk').forEach((el,i)=>{el.querySelector('span').textContent=ic[i];if(i===0){const rp=myCls==='Reaper';el.classList.toggle('passive',rp);if(rp){el.querySelector('span').textContent='👻 '+mySouls.length+'/5';el.title='영혼: '+(mySouls.map((c,i)=>{const x=CHARS.find(q=>q&&q.id===c);return (x?x.ko:c)+(mySoulQ[i]?'(100%)':'(70%)')}).join(', ')||'없음')}else el.title=''}})}
 const tx=o=>ws.readyState===1&&ws.send(JSON.stringify(o));
 setTimeout(()=>tx({t:'ping',c:performance.now()}),600);setInterval(()=>tx({t:'ping',c:performance.now()}),2000);
+setInterval(()=>{if(joined&&ws.readyState===1)sendInput(true)},250);
+setInterval(()=>{if(ws&&ws.readyState===1&&!document.hidden&&performance.now()-lastMsg>5000){const w=ws;try{w.onclose&&w.onclose.call(w)}catch(e){}w.onclose=w.onmessage=null;try{w.close()}catch(e){}}},1000);
 function atkInfo(){const o=others.get(myId);return o?{x:+o.x.toFixed(1),y:+o.y.toFixed(1),rt:Math.round(rtt)}:{rt:Math.round(rtt)}}
 function localCone(r,span,c,dur){const o=others.get(myId);if(!o||myRole===2||o.su>0||o.cm)return;
  fxs.push({type:'cone',by:myId,x:o.x,y:o.y,a:myAim,span,r,c,dur,t0:performance.now()});startSwing(o,myAim,span,dur)}
@@ -682,7 +685,7 @@ const CHARS=[
   style:'원거리 마법사. 여우불을 깔았다 터뜨려 적을 불태우고, 매혹으로 전장을 휘어잡습니다.',
   skills:[
    {icon:'🔥',name:'여우불',key:'패시브',types:['summon'],desc:'공격이 적에게 적중하면 100% 확률로 여우불 생성(최대 5개, 초과 시 가장 오래된 것 소멸).'},
-   {icon:'✨',name:'요술',key:'Q · 10초',types:['util','magic'],desc:'커서의 여우불로 순간이동, 가까운 여우불 폭발(2 radpx): 120 피해+화상(초당 35 물리).'},
+   {icon:'✨',name:'요술',key:'Q · 6초',types:['util','magic'],desc:'커서의 여우불로 순간이동, 가까운 여우불 폭발(2 radpx): 120 피해+화상(초당 35 물리).'},
    {icon:'💫',name:'미수옥',key:'E · 12초',types:['buff'],desc:'여우불을 모두 회수, 다음 기본 공격 강화: 개당 피해 +55, 폭발 범위 +0.6 radpx.'},
    {icon:'💗',name:'매혹',key:'R · 25초',types:['cc'],desc:'2.5 radpx 안의 적을 2.5초간 매혹: 공격·이동 불가, 나에게 끌려옴(끌려오는 속도: 이동속도 30% 감소).'}]},
  {id:'Lucifer',ko:'루시퍼',img:'luciferCharacter.png',stats:{hp:1300,atk:150},rng:'4 radpx (원거리)',
@@ -825,7 +828,7 @@ function csRender(){
 csImg.onclick=()=>{const c=CHARS[csSel];if(c&&c.forms){csForm++;csRender()}};
 csOk.onclick=()=>{const c=CHARS[csSel];
  if(c&&clsLocked(c)){const n=performance.now();if(csArmId===c.id&&n<csBuyArm){tx({t:'cbuy',cls:c.id,price:CLS_PRICE[c.id]});csBuyArm=0}else{csArmId=c.id;csBuyArm=n+4000;setTimeout(()=>{if(csIsOpen())csRender()},4100)}csRender();return}
- if(c&&!(c.adm&&!isAdmin)&&!obs&&phase==='lobby'&&!clsLocked(c)){tx({t:'class',cls:c.id});csClose()}};
+ if(c&&!(c.adm&&!isAdmin)&&!obs&&(phase==='lobby'||myRole===2)&&!clsLocked(c)){tx({t:'class',cls:c.id});csClose()}};
 csScreen.onclick=e=>{if(e.target===csScreen)csClose()};
 document.getElementById('csClose').onclick=()=>csClose();
 function csOpen(){ttClose();admClose();shopClose();skClose();gmClose();for(const k in keys)keys[k]=false;sendInput();cancelCharge();csScreen.style.display='flex';csFit();
@@ -1819,11 +1822,11 @@ function updateCel(){
  if(celS.b>0){const b=document.createElement('div');b.textContent='⚪ 다음 공격 +'+celS.b;celHud.appendChild(b)}}
 function updateSkillbar(t){
  updateRv(t);updateStk();updateGc(t);updateCel();updateSm();updatePb(t);
- {const me0=others.get(myId),on=myCls==='AzureDragon'&&!!me0&&myRole!==2&&skillbar.style.display==='flex';azG.style.display=on?'block':'none';if(on){const g=me0.ag||0;azG.children[1].style.clipPath='inset('+(100-Math.min(100,g/50)).toFixed(2)+'% 0 0 0)';azG.lastChild.textContent=g+' / 5000'}}
+ {const me0=others.get(myId),on=myCls==='AzureDragon'&&!!me0&&myRole!==2&&skillbar.style.display==='flex';azG.style.display=on?'block':'none';if(on){const g=me0.ag||0;azG.children[1].style.clipPath='inset('+(100-Math.min(100,g/AZ_MAX*100)).toFixed(2)+'% 0 0 0)';azG.lastChild.textContent=g+' / '+AZ_MAX}}
  if(skillbar.style.display!=='flex')return;
  const me=others.get(myId),hs=!!(me&&myCls==='Archer'&&hasteOn(me)),hn=!!(me&&myCls==='Shielder'&&me.hn);
  for(const el of skillbar.children){el.classList.toggle('on',(hs&&el.dataset.k==='E')||(hn&&el.dataset.k==='R')||(myCls==='Gamer'&&el.dataset.k==='R'&&gcS.ch>t));const rem=Math.max(0,skCd[el.dataset.k]-t);el.classList.toggle('cd',rem>0);el.lastChild.textContent=rem>0?Math.ceil(rem/1000):''}
-  if(myCls==='AzureDragon'&&me){const r=skillbar.querySelector('[data-k=R]');r.classList.toggle('on',!!me.az);r.classList.toggle('cd',!me.az&&(me.ag||0)<5000);r.lastChild.textContent=''}
+  if(myCls==='AzureDragon'&&me){const r=skillbar.querySelector('[data-k=R]');r.classList.toggle('on',!!me.az);r.classList.toggle('cd',!me.az&&(me.ag||0)<AZ_MAX);r.lastChild.textContent=''}
 }
 function drawBubble(o,b){
  ctx.font='14px system-ui,sans-serif';const tw=ctx.measureText(b.text).width+16,bx=o.x-tw/2,by=o.y-15*PX-68-(o.tt?18:0);
