@@ -99,7 +99,7 @@ function rectSlots(n, x0, x1, y0, y1) {
 }
 function applyDims() { MAP = MAPDIM[mapId][0] * mapScale; MAPH = MAPDIM[mapId][1] * mapScale; }
 
-const SPEED = 300, TICK = 30, MAX_PLAYERS = 50, MAX_SOCKETS = 200, MAX_PER_IP = 8, AUTH_TIMEOUT = Number(process.env.AUTH_TIMEOUT_MS) || 20000, RATE_PER_S = 100, RATE_BURST = 200, PROTO = 3, INPUT_STALE = 1500;
+const SPEED = 300, TICK = 30, MAX_PLAYERS = 50, MAX_SOCKETS = 200, MAX_PER_IP = 8, AUTH_TIMEOUT = Number(process.env.AUTH_TIMEOUT_MS) || 20000, RATE_PER_S = 100, RATE_BURST = 200, PROTO = 4, INPUT_STALE = 1500;
 const TRUST_PROXY = process.env.TRUST_PROXY !== '0';
 const ipConns = new Map();
 function clientIp(req) {
@@ -138,7 +138,9 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 1024, perMessageDeflate: false });
+// NET_DEFLATE=1 enables per-message deflate (off by default; see HANDOVER). NET_DELTA=1 enables delta state sync (off by default).
+const NET_DEFLATE = process.env.NET_DEFLATE === '1';
+const wss = new WebSocketServer({ server, maxPayload: 1024, perMessageDeflate: NET_DEFLATE ? { threshold: Number(process.env.NET_DEFLATE_MIN) || 256, zlibDeflateOptions: { level: 1 }, serverNoContextTakeover: true, clientNoContextTakeover: true, concurrencyLimit: 10 } : false });
 const players = new Map();
 // ---- training dummies ----
 const dummies = [-101, -102, -103].map(id => ({ id, unit: true, dummy: true, owner: -1, role: 1, joined: true, hist: [], hr: 26, x: 0, y: 0, hp: 1e5, mh: 1e5, cls: '', team: 0, sum: 0, last: 0, lastT: 0, stunUntil: 0, charmUntil: 0, slowUntil: 0, kbUntil: 0 }));
@@ -150,22 +152,43 @@ let nextId = 1;
 
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
 let outN = 0, curSk = null;
-const send = (ws, o) => { if (o && o.t === 'cd') outN++; return ws && ws.readyState === 1 && ws.send(JSON.stringify(o)); };
+// ---- network diagnostics (aggregate only; payload bytes are application-level estimates, not Render wire bytes) ----
+const NET_DELTA = process.env.NET_DELTA === '1', NET_VERIFY = process.env.NET_VERIFY === '1';
+const NET_FULL_MS = Math.max(2000, Number(process.env.NET_FULL_MS) || 8000), NET_KEEPALIVE_MS = 1000;
+const NS = { cat: Object.create(null), ot: Object.create(null), evT: Object.create(null), evSeq: 0, stateSkip: 0, evSkip: 0, bufMax: 0, bufSum: 0, bufN: 0, wire: 0, resync: 0, full: 0, delta: 0, emptySkip: 0, fogSends: 0, ivSends: 0, tickH: new Array(12).fill(0), t0: Date.now() };
+const blen = s => Buffer.byteLength(s);
+function wsOut(ws, s, c, len, t) {
+  ws.send(s); const b = len === undefined ? blen(s) : len;
+  const o = NS.cat[c] || (NS.cat[c] = { n: 0, b: 0 }); o.n++; o.b += b;
+  if (t) { const x = NS.ot[t] || (NS.ot[t] = { n: 0, b: 0 }); x.n++; x.b += b; }
+  ws._n = (ws._n || 0) + 1; ws._b = (ws._b || 0) + b;
+}
+const CHAT_T = new Set(['chat', 'history']);
+const send = (ws, o) => { if (o && o.t === 'cd') outN++; if (ws && ws.readyState === 1) { const t = o && o.t; wsOut(ws, JSON.stringify(o), CHAT_T.has(t) ? 'chat' : 'other', undefined, t); } };
 let curTint = null;
-const STATE_BUF = 64 * 1024, EV_BUF = 256 * 1024, KILL_BUF = 4 * 1024 * 1024;
-const sendState = (ws, msg) => { if (ws.readyState === 1 && ws.bufferedAmount < STATE_BUF) ws.send(msg); };
+const STATE_BUF = Number(process.env.NET_STATE_BUF) || 64 * 1024, NET_TEST_SKIP = Number(process.env.NET_TEST_SKIP) || 0, EV_BUF = 256 * 1024, KILL_BUF = 4 * 1024 * 1024;
+let lastSM = '', lastSL = 0;
+const sendState = (ws, msg, c) => {
+  if (ws.readyState !== 1) return false;
+  const ba = ws.bufferedAmount; NS.bufN++; NS.bufSum += ba; if (ba > NS.bufMax) NS.bufMax = ba;
+  if (ba >= STATE_BUF || (NET_TEST_SKIP && Math.random() < NET_TEST_SKIP)) { NS.stateSkip++; return false; }
+  if (msg !== lastSM) { lastSM = msg; lastSL = blen(msg); }
+  wsOut(ws, msg, c || 'state', lastSL); return true;
+};
 const BATCH_T = new Set(['fx', 'arrow', 'arrowEnd', 'hit']);
 let evq = [], evTimer = null;
 function flushEv() {
   evTimer = null; if (!evq.length) return;
-  const q0 = evq, m = JSON.stringify(q0.length === 1 ? q0[0] : { t: 'ev', l: q0 }); evq = [];
+  const q0 = evq; evq = [];
+  for (const e of q0) { const t = NS.evT[e.t] || (NS.evT[e.t] = { n: 0, sn: 0, sb: 0 }); t.n++; if ((NS.evSeq++ & 7) === 0) { t.sn++; t.sb += blen(JSON.stringify(e)); } }
+  const m = JSON.stringify(q0.length === 1 ? q0[0] : { t: 'ev', l: q0 }), ml = blen(m);
   const fz = pbFogZones(), now = Date.now();
   for (const p of players.values()) {
     if (!(p.ws && p.ws.readyState === 1 && (p.user || p.guest))) continue;
     const bz = fz.length ? pbBlind(p, now, fz) : null;
-    if (p.ws.bufferedAmount > EV_BUF) { if (p.ws.bufferedAmount > KILL_BUF) { try { p.ws.terminate(); } catch (e) {} } continue; }
-    if (bz && bz.length) { const l = q0.filter(e => pbEvVisible(e, bz)); if (l.length) p.ws.send(JSON.stringify(l.length === 1 ? l[0] : { t: 'ev', l })); }
-    else p.ws.send(m);
+    if (p.ws.bufferedAmount > EV_BUF) { NS.evSkip++; if (p.ws.bufferedAmount > KILL_BUF) { try { p.ws.terminate(); } catch (e) {} } continue; }
+    if (bz && bz.length) { const l = q0.filter(e => pbEvVisible(e, bz)); if (l.length) wsOut(p.ws, JSON.stringify(l.length === 1 ? l[0] : { t: 'ev', l }), 'ev'); }
+    else wsOut(p.ws, m, 'ev', ml);
   }
 }
 const broadcast = o => {
@@ -173,8 +196,94 @@ const broadcast = o => {
   if (curSk && (o.t === 'fx' || o.t === 'arrow')) { o.sp = curSk.p; o.sq = curSk.q; }
   if (curTint && (o.t === 'fx' || o.t === 'arrow') && !o.tint) o.tint = curTint;
   if (BATCH_T.has(o.t)) { evq.push(o); if (!evTimer) evTimer = setImmediate(flushEv); return; }
-  const m = JSON.stringify(o); for (const p of players.values()) if (p.ws && p.ws.readyState === 1 && p.ws.bufferedAmount < EV_BUF * 2) p.ws.send(m);
+  const m = JSON.stringify(o), ml = blen(m), c = CHAT_T.has(o.t) ? 'chat' : 'other';
+  for (const p of players.values()) if (p.ws && p.ws.readyState === 1) { if (p.ws.bufferedAmount < EV_BUF * 2) wsOut(p.ws, m, c, ml, o.t); else NS.evSkip++; }
 };
+
+// ---- optional delta state sync (NET_DELTA=1) ----
+// Per-client baseline = the last state message actually queued for that client (after fog/invisibility filtering).
+// full: {t:'state', s}; delta: {t:'sd', s, b, ph, [left], [p: changed entities], [rm: removed ids], [ff|sb|fg|dmy: replaced when changed]}.
+// In a delta entity, an omitted field = unchanged, an explicit null = field removed (client default applies).
+const stable = o => Array.isArray(o) ? '[' + o.map(stable).join(',') + ']' : (o && typeof o === 'object') ? '{' + Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + stable(o[k])).join(',') + '}' : JSON.stringify(o);
+const canonState = (pl, ffS, sbS, fgl, dmyS, ph) => crypto.createHash('md5').update(pl.slice().sort((a, b) => a.id - b.id).map(stable).join('|') + '#' + ffS + '#' + sbS + '#' + (fgl ? JSON.stringify(fgl) : '') + '#' + dmyS + '#' + ph).digest('hex');
+function entDiff(b, e) {
+  const d = { id: e.id };
+  for (const k in e) { const v = e[k], w = b[k]; if (v !== w && (typeof v !== 'object' || typeof w !== 'object' || v === null || w === null || JSON.stringify(v) !== JSON.stringify(w))) d[k] = v; }
+  for (const k in b) if (!(k in e)) d[k] = null;
+  return d;
+}
+function netSendOne(q, now, head, pl, ffl, sbl, fgl, ffS, sbS, dmyS, strOf) {
+  const ws = q.ws; let nt = q.net;
+  if (ws.readyState !== 1) return;
+  const ba = ws.bufferedAmount; NS.bufN++; NS.bufSum += ba; if (ba > NS.bufMax) NS.bufMax = ba;
+  if (ba >= STATE_BUF || (NET_TEST_SKIP && Math.random() < NET_TEST_SKIP)) { NS.stateSkip++; if (nt && now - nt.okAt > 20000) nt.need = true; return; }   // baseline NOT advanced
+  const fgS = fgl ? JSON.stringify(fgl) : '';
+  const full = !nt || nt.need || now - nt.fullAt >= NET_FULL_MS;
+  const ents = new Map(); for (const e of pl) ents.set(e.id, { o: e, s: strOf(e) });
+  if (full) {
+    const seq = (nt ? nt.seq : 0) + 1;
+    const m = Object.assign({}, head, { ff: ffl, sb: sbl, p: pl, s: seq }); if (fgl) m.fg = fgl;
+    if (NET_VERIFY) m.vc = canonState(pl, ffS, sbS, fgl, dmyS, head.ph);
+    const str = JSON.stringify(m); wsOut(ws, str, 'stateFull'); NS.full++;
+    q.net = { seq, ents, ffS, sbS, fgS, dmyS, ph: head.ph, left: head.left, leftAt: now, sentAt: now, fullAt: now, okAt: now, need: false };
+    return;
+  }
+  const d = { t: 'sd', s: nt.seq + 1, b: nt.seq, ph: head.ph };
+  const ch = [], rm = [];
+  for (const [id, x] of ents) { const b = nt.ents.get(id); if (!b) ch.push(x.o); else if (b.s !== x.s) ch.push(entDiff(b.o, x.o)); }
+  for (const id of nt.ents.keys()) if (!ents.has(id)) rm.push(id);
+  if (ch.length) d.p = ch; if (rm.length) d.rm = rm;
+  if (ffS !== nt.ffS) d.ff = ffl; if (sbS !== nt.sbS) d.sb = sbl;
+  if (fgS !== nt.fgS) d.fg = fgl || null; if (dmyS !== nt.dmyS) d.dmy = head.dmy || null;
+  // round timer: client extrapolates locally (roundEnd), so only resend when phase changes or drift > 150ms
+  let leftSent = false;
+  if (head.ph !== nt.ph || (head.left === 0 ? nt.left !== 0 : Math.abs(head.left - Math.max(0, nt.left - (now - nt.leftAt))) > 150)) { d.left = head.left; leftSent = true; }
+  const empty = !(d.p || d.rm || 'ff' in d || 'sb' in d || 'fg' in d || 'dmy' in d || leftSent || head.ph !== nt.ph);
+  if (empty && now - nt.sentAt < NET_KEEPALIVE_MS) { NS.emptySkip++; return; }
+  if (NET_VERIFY) d.vc = canonState(pl, ffS, sbS, fgl, dmyS, head.ph);
+  wsOut(ws, JSON.stringify(d), 'stateDelta'); NS.delta++;
+  nt.seq = d.s; nt.ents = ents; nt.ffS = ffS; nt.sbS = sbS; nt.fgS = fgS; nt.dmyS = dmyS; nt.ph = head.ph; nt.sentAt = now; nt.okAt = now;
+  if (leftSent) { nt.left = head.left; nt.leftAt = now; }
+}
+function netDeltaSend(now, head, list, hidden, ff, sb, fz) {
+  const sc = new Map(), strOf = e => { let s = sc.get(e); if (s === undefined) { s = JSON.stringify(e); sc.set(e, s); } return s; };
+  const baseFF = JSON.stringify(ff), baseSB = JSON.stringify(sb), dmyS = head.dmy ? JSON.stringify(head.dmy) : '';
+  for (const q of players.values()) {
+    if (!q.ws || q.ws.readyState !== 1 || !(q.user || q.guest)) continue;
+    let pl = hidden, ffl = ff, sbl = sb, ffS = baseFF, sbS = baseSB, fgl = null;
+    const self = q.joined && now < q.invisUntil, bz = fz.length ? pbBlind(q, now, fz) : null;
+    if (self) pl = hidden.map((e, i) => list[i].id === q.id ? list[i] : e);
+    if (bz && bz.length) {
+      const inZ = (x, y) => bz.some(z => pbInZ(z, x, y, 30));
+      pl = pl.filter(e => (e.id === q.id && !e.ut) || e.ow === q.id || e.so === q.id || inZ(e.x, e.y));
+      ffl = ff.filter(f => f.o === q.id || inZ(f.x, f.y)); sbl = sb.filter(b => inZ(b.x, b.y)); ffS = JSON.stringify(ffl); sbS = JSON.stringify(sbl);
+      fgl = bz.map(z => [Math.round(z.gx), Math.round(z.gy * 0.8), +z.a.toFixed(3), z.len, z.w]);
+    }
+    if (fgl) NS.fogSends++; if (self) NS.ivSends++;
+    netSendOne(q, now, head, pl, ffl, sbl, fgl, ffS, sbS, dmyS, strOf);
+  }
+}
+const tickBucket = ms => ms < 1 ? 0 : ms < 2 ? 1 : ms < 3 ? 2 : ms < 4 ? 3 : ms < 6 ? 4 : ms < 8 ? 5 : ms < 12 ? 6 : ms < 16 ? 7 : ms < 24 ? 8 : ms < 32 ? 9 : ms < 40 ? 10 : 11;
+const TICK_EDGE = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 40, 1000];
+function netLog() {
+  const now = Date.now(), win = (now - NS.t0) / 1000; let cl = 0, nMax = 0, nSum = 0, bMax = 0, curBuf = 0;
+  for (const p of players.values()) {
+    const ws = p.ws; if (!ws || ws.readyState !== 1) continue;
+    cl++; const n = ws._n || 0; nSum += n; if (n > nMax) nMax = n; if ((ws._b || 0) > bMax) bMax = ws._b || 0; ws._n = ws._b = 0;
+    if (ws.bufferedAmount > curBuf) curBuf = ws.bufferedAmount;
+    try { const bw = ws._socket ? ws._socket.bytesWritten : 0; NS.wire += bw - (ws._bw || 0); ws._bw = bw; } catch (e) {}
+  }
+  let tot = 0, totN = 0; const cats = {};
+  for (const k in NS.cat) { cats[k] = { n: NS.cat[k].n, kb: +(NS.cat[k].b / 1024).toFixed(1) }; tot += NS.cat[k].b; totN += NS.cat[k].n; }
+  const top = (o, f) => Object.entries(o).sort((a, b) => f(b[1]) - f(a[1])).slice(0, 8).map(([k, v]) => k + ':' + v.n + '/' + (f(v) / 1024).toFixed(1) + 'KB').join(' ');
+  const evEst = {}; for (const k in NS.evT) { const v = NS.evT[k]; evEst[k] = v.n + '/~' + (v.sn ? (v.sb / v.sn * v.n / 1024).toFixed(1) : 0) + 'KB'; }
+  const th = NS.tickH, tn = th.reduce((a, b) => a + b, 0); let acc = 0, p95 = 0; for (let i = 0; i < th.length; i++) { acc += th[i]; if (tn && acc >= tn * 0.95) { p95 = TICK_EDGE[i]; break; } }
+  console.log('net: ' + JSON.stringify({ win: +win.toFixed(0), mode: { delta: NET_DELTA, deflate: NET_DEFLATE }, clients: cl, payloadKB: +(tot / 1024).toFixed(1), msgs: totN, wireKB: +(NS.wire / 1024).toFixed(1), cats, stateSkip: NS.stateSkip, evSkip: NS.evSkip,
+    full: NS.full, delta: NS.delta, emptySkip: NS.emptySkip, fogSends: NS.fogSends, ivSends: NS.ivSends, resync: NS.resync, buf: { avg: NS.bufN ? Math.round(NS.bufSum / NS.bufN) : 0, max: NS.bufMax, now: curBuf }, perClientMsgs: { avg: cl ? +(nSum / cl).toFixed(0) : 0, max: nMax }, perClientMaxKB: +(bMax / 1024).toFixed(1),
+    tickMs: { avg: tn ? +(tickWin.sum / Math.max(1, tickWin.n)).toFixed(2) : 0, p95lt: p95, max: tickWin.max }, other: top(NS.ot, v => v.b), ev: evEst }));
+  NS.cat = Object.create(null); NS.ot = Object.create(null); NS.evT = Object.create(null); NS.stateSkip = NS.evSkip = NS.bufMax = NS.bufSum = NS.bufN = NS.wire = NS.resync = NS.full = NS.delta = NS.emptySkip = NS.fogSends = NS.ivSends = 0; NS.tickH.fill(0); NS.t0 = now; tickWin.n = tickWin.sum = tickWin.max = 0;
+}
+const tickWin = { n: 0, sum: 0, max: 0 };
 
 const CHAT_TTL = 10 * 60 * 1000;
 let ROUND_MS = 4 * 60 * 1000;
@@ -520,7 +629,7 @@ const GUMIHO = {
   eff: { dmg: 120, ms: 2000, radius: 2 * RADPX },
   Q: { cd: 6000 },
   E: { cd: 12000, pullMs: 500, dmg: 55, rad: 0.6 * RADPX },
-  R: { cd: 25000, radius: 2.5 * RADPX, ms: 2500, speed: 0.7, stop: 45 }
+  R: { cd: 25000, radius: 2.5 * RADPX, ms: 2500, speed: 0.4, stop: 45 }
 };
 const BURN = { tick: 35, tickMs: 1000 };
 const LUC = {
@@ -2957,6 +3066,7 @@ wss.on('connection', (ws, req) => {
       return;
     }
     if (m.t === 'ping') { send(ws, { t: 'pong', c: m.c }); return; }
+    if (m.t === 'resync') { if (p.net) p.net.need = true; NS.resync++; return; }
     if (!p.joined) return;
     if (m.t === 'input') {
       p.dx = Math.sign(Number(m.dx) || 0); p.dy = Math.sign(Number(m.dy) || 0); p.inAt = tn;
@@ -3154,6 +3264,7 @@ setInterval(() => {
   stepUnits(dt, now); stepBalls(now); stepCelestial(dt, now); stepGamer(now); stepSouls(); stepBerserker(dt, now); stepPlum(dt, now); stepAzure(now); placeDummies();
   } catch (e) { tickErr(e); }
   try {
+  if (process.env.NET_TEST_FOG === '1' && phase === 'round' && now - (tickStat.fogT || 0) > 2500) { tickStat.fogT = now; const fo = [...players.values()].find(q => q.role === 1 && q.joined && !q.ai); if (fo) pbZones.push({ id: ++pbSeq, owner: fo.id, gx: 0, gy: CY / 0.8, a: 0, c: 1, s: 0, len: 4000, w: 4000, mul: 1, fog: true, until: now + 1200 }); } // test-only hook
   const list = [], hidden = [];
   for (const p of players.values()) {
     if (!p.joined) continue;
@@ -3184,6 +3295,7 @@ setInterval(() => {
   const head = { t: 'state', ph: phase, left: phase === 'round' ? Math.max(0, ROUND_MS - (now - roundStart)) : 0, ff, sb };
   if (phase !== 'round') head.dmy = dummies.map(d => { const live = now - d.lastT < 3000; return [d.id, Math.round(d.x), Math.round(d.y), live ? d.sum : 0, d.last, live ? 1 : 0]; });
   const fz = pbFogZones();
+  if (NET_DELTA) { netDeltaSend(now, head, list, hidden, ff, sb, fz); return; }
   if (!fz.length && !list.some(e => e.iv)) { const msg = JSON.stringify(Object.assign(head, { p: list })); for (const q of players.values()) if (q.ws && (q.user || q.guest)) sendState(q.ws, msg); return; }
   const common = JSON.stringify(Object.assign({}, head, { p: hidden }));
   for (const q of players.values()) {
@@ -3199,10 +3311,11 @@ setInterval(() => {
   }
   } catch (e) { tickErr(e); }
   finally {
-    const ms = Date.now() - now; tickStat.n++; tickStat.sum += ms; if (ms > tickStat.max) tickStat.max = ms;
+    const ms = Date.now() - now; NS.tickH[tickBucket(ms)]++; tickWin.n++; tickWin.sum += ms; if (ms > tickWin.max) tickWin.max = ms; tickStat.n++; tickStat.sum += ms; if (ms > tickStat.max) tickStat.max = ms;
     if (ms > 40 && now - tickStat.slowAt > 10000) { tickStat.slowAt = now; console.warn('slow tick: ' + ms + 'ms'); }
   }
 }, 1000 / TICK);
+setInterval(netLog, Number(process.env.NET_LOG_MS) || 60 * 1000).unref();
 setInterval(() => {
   const h = [...players.values()].filter(q => (q.user || q.guest) && !q.ai && !q.skel).length, a = [...players.values()].filter(q => q.ai).length;
   console.log('stats: humans=' + h + ' ai=' + a + ' phase=' + phase + ' ticks=' + tickStat.n + ' avgTick=' + (tickStat.n ? (tickStat.sum / tickStat.n).toFixed(2) : 0) + 'ms maxTick=' + tickStat.max + 'ms sockets=' + players.size);
