@@ -305,7 +305,7 @@ body.mob #clBody{height:110px}
 <div id="authErr"></div>
 <button id="authGo">로그인</button><div id="guestLink" role="button" tabindex="0">게스트로 입장</div></form></div>
 <script>
-const PROTO_V=3;let glowOff=false,slowN=0,fastN=0;const GL=n=>glowOff?0:n;
+const PROTO_V=4;let glowOff=false,slowN=0,fastN=0;const GL=n=>glowOff?0:n;
 let W=1254,WH=1254,mapScale=1;const W0=1254,PX=5,MD=[[1254,1254],[1254,1254],[1536,1024]];
 function setWorld(sc){sc=sc||1;mapScale=sc;W=MD[mapId][0]*sc;WH=MD[mapId][1]*sc;LB.x=W/2-140;resize();camX=W/2;camY=WH/2}
 const cv=document.getElementById('c'), hud=document.getElementById('hud');let ctx=cv.getContext('2d');
@@ -392,12 +392,24 @@ let isAdmin=false,myTitles=[],myEq=null,gameMode='ffa',kickedFlag=false;const ti
 const others=new Map(),bubbles=new Map();
 function connect(){
  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
- ws.onopen=()=>{lastMsg=performance.now();lastSent='';hud.textContent='Connected';const tk=lsGet();if(tk&&!kicked){authBusy=true;authErr.textContent='자동 로그인 중…';ws.send(JSON.stringify({t:'resume',token:tk}))}};
- ws.onclose=()=>{pend.clear();hud.textContent='Disconnected – reconnecting…';others.clear();titleMap.clear();authBusy=false;authGo.disabled=false;
+ ws.onopen=()=>{lastMsg=performance.now();lastSent='';NSYNC.seq=-1;hud.textContent='Connected';const tk=lsGet();if(tk&&!kicked){authBusy=true;authErr.textContent='자동 로그인 중…';ws.send(JSON.stringify({t:'resume',token:tk}))}};
+ ws.onclose=()=>{NSYNC.seq=-1;pend.clear();hud.textContent='Disconnected – reconnecting…';others.clear();titleMap.clear();authBusy=false;authGo.disabled=false;
   if(isGuest){isGuest=false;joined=false;obs=false;resetTitles();login.style.display='flex';authErr.textContent='연결이 끊어져 게스트 세션이 종료되었습니다. 다시 입장해 주세요.'}
   if(!kickedFlag)setTimeout(connect,1500)};
  ws.onmessage=e=>{lastMsg=performance.now();const m0=JSON.parse(e.data);if(m0.t==='ev'){for(const x of m0.l)hm(x)}else hm(m0)};
+// ---- delta state sync (server NET_DELTA=1): rebuild the complete snapshot, then reuse the normal state handler ----
+const NSYNC={seq:-1,ents:new Map(),ff:[],sb:[],fg:null,dmy:null,rq:0};
+function netResync(){const n=performance.now();if(n-NSYNC.rq>400){NSYNC.rq=n;NSYNC.seq=-1;tx({t:'resync'})}}
+function netFull(m){NSYNC.seq=m.s;NSYNC.ents=new Map(m.p.map(e=>[e.id,Object.assign({},e)]));NSYNC.ff=m.ff||[];NSYNC.sb=m.sb||[];NSYNC.fg=m.fg||null;NSYNC.dmy=m.dmy||null}
+function netApply(m){
+ if(m.b!==NSYNC.seq){netResync();return null}
+ NSYNC.seq=m.s;
+ if(m.rm)for(const id of m.rm)NSYNC.ents.delete(id);
+ if(m.p)for(const ch of m.p){const r=NSYNC.ents.get(ch.id);if(!r){NSYNC.ents.set(ch.id,Object.assign({},ch));continue}for(const k in ch){if(k==='id')continue;if(ch[k]===null)delete r[k];else r[k]=ch[k]}}
+ if('ff' in m)NSYNC.ff=m.ff||[];if('sb' in m)NSYNC.sb=m.sb||[];if('fg' in m)NSYNC.fg=m.fg;if('dmy' in m)NSYNC.dmy=m.dmy;
+ return{t:'state',ph:m.ph,left:m.left,p:Array.from(NSYNC.ents.values(),e=>Object.assign({},e)),ff:NSYNC.ff,sb:NSYNC.sb,fg:NSYNC.fg,dmy:NSYNC.dmy,s:m.s,vc:m.vc}}
  function hm(m){
+  if(m.t==='sd'){m=netApply(m);if(!m)return}else if(m.t==='state'&&m.s!==undefined)netFull(m);
   if(m.t==='hello'){if(m.v!==PROTO_V){try{if(!sessionStorage.getItem('pv')){sessionStorage.setItem('pv','1');location.reload();return}}catch(err){}}myId=m.id;lastSent='';roundMs=m.rt||roundMs;arena=m.arena;mapId=m.map||0;setWorld(m.scale);gameMode=m.mode||'ffa';bg=bgs[mapId];PRED=m.pred||{};pend.clear()}
   else if(m.t==='mode'){gameMode=m.m}
   else if(m.t==='rtime'){roundMs=m.ms;rtDirty=false;if(m.err)toast('게임 시간을 설정할 수 없습니다. (로비에서만, 10초~60분)');rtRender(true)}
@@ -408,7 +420,7 @@ function connect(){
   else if(m.t==='state'){
    for(const e of m.p)for(const k of PDK)if(e[k]===undefined)e[k]=0;
    dmyList=m.dmy||[];dmyMap.clear();for(const d of dmyList)dmyMap.set(d[0],{x:d[1],y:d[2]});
-   phase=m.ph;roundLeft=m.left;roundEnd=performance.now()+m.left;foxes=m.ff||[];soulOrbs=m.sb||[];pbFog=m.fg||null;
+   phase=m.ph;if(m.left!==undefined){roundLeft=m.left;roundEnd=performance.now()+m.left}foxes=m.ff||[];soulOrbs=m.sb||[];pbFog=m.fg||null;
    const seen=new Set();
    for(const p of m.p){
     seen.add(p.id);
@@ -687,7 +699,7 @@ const CHARS=[
    {icon:'🔥',name:'여우불',key:'패시브',types:['summon'],desc:'공격이 적에게 적중하면 100% 확률로 여우불 생성(최대 5개, 초과 시 가장 오래된 것 소멸).'},
    {icon:'✨',name:'요술',key:'Q · 6초',types:['util','magic'],desc:'커서의 여우불로 순간이동, 가까운 여우불 폭발(2 radpx): 120 피해+화상(초당 35 물리).'},
    {icon:'💫',name:'미수옥',key:'E · 12초',types:['buff'],desc:'여우불을 모두 회수, 다음 기본 공격 강화: 개당 피해 +55, 폭발 범위 +0.6 radpx.'},
-   {icon:'💗',name:'매혹',key:'R · 25초',types:['cc'],desc:'2.5 radpx 안의 적을 2.5초간 매혹: 공격·이동 불가, 나에게 끌려옴(끌려오는 속도: 이동속도 30% 감소).'}]},
+   {icon:'💗',name:'매혹',key:'R · 25초',types:['cc'],desc:'2.5 radpx 안의 적을 2.5초간 매혹: 공격·이동 불가, 나에게 끌려옴(끌려오는 속도: 이동속도 60% 감소).'}]},
  {id:'Lucifer',ko:'루시퍼',img:'luciferCharacter.png',stats:{hp:1300,atk:150},rng:'4 radpx (원거리)',
    style:'선과 악의 양면을 지닌 변신형 원거리 딜러. 먼저 적중시킨 화살에 따라 천사 또는 악마로 영구 변신합니다. (캐릭터 이미지를 눌러 폼 정보 확인)',
    forms:[
