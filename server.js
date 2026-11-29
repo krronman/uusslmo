@@ -2982,8 +2982,102 @@ function velOf(t, now) {
   let a = h[0]; for (const e of h) if (e.t >= now - 250) { a = e; break; }
   const dt = (now - a.t) / 1000; return dt < 0.05 ? { x: 0, y: 0 } : { x: (t.x - a.x) / dt, y: (t.y - a.y) / dt };
 }
+// ---- adaptive opponent model (server memory only: no network, DB, disk, timers or extra messages) ----
+// One small model per HUMAN player, stored on the player object (p.mdl): it is freed together with the player on disconnect and
+// persists across rounds while the player stays connected. Fixed-size typed arrays of exponentially-weighted estimates (v) and
+// decayed observation counts (n); no per-action history is stored. Sampled at 10 Hz from existing data (positions, p.atkReady, arrows).
+const LRN = { dt: 100, alpha: 0.12, minN: 3.5, fullN: 7, spd: 70, engage: 520, roundDecay: 0.7 };
+const LEARN_STR = [0, 0, 0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1];   // influence of learned data per intelligence level
+const M_ORB = 0, M_APPR = 1, M_CHG = 2, M_DIST = 3, M_STOP = 4, M_ACHG = 5, M_ATKD = 6, M_EVS = 7, M_EVREP = 8, M_EVRE = 9, M_APS = 10, M_N = 11;
+const mkModel = () => ({ v: new Float32Array(M_N), n: new Float32Array(M_N), t: 0, x: 0, y: 0, sp: 0, hd: 0, hdOk: false, chgT: 0, ar: 0, rs: 0, thr: 0, thrP: false, thrT: 0, thrC: 0, thrS: 0, tx: 0, ty: 0, thrHd: 0, thrOk: false, evLast: 0 });
+const mew = (m, i, x) => { const n = m.n[i] * (1 - LRN.alpha) + 1; m.v[i] = m.n[i] ? m.v[i] + (x - m.v[i]) / n : x; m.n[i] = n; };   // n saturates near 1/alpha (old data fades)
+const mconf = (m, i) => Math.max(0, Math.min(1, (m.n[i] - LRN.minN) / (LRN.fullN - LRN.minN)));       // 0 until enough observations
+const mbias = (m, i) => mconf(m, i) * Math.max(0, (Math.abs(m.v[i]) - 0.2) / 0.8);                       // signed tendency strength (0 = none)
+const angDiff = (a, b) => { let d = Math.abs(a - b) % (2 * Math.PI); return d > Math.PI ? 2 * Math.PI - d : d; };
+function learnTick(now) {
+  let bots = false;
+  for (const b of players.values()) if (b.ai && b.role === 1 && iqOf(b) >= 3) { bots = true; break; }
+  if (!bots) return;                                                    // nobody could use the data
+  for (const h of players.values()) {
+    if (h.ai || h.skel || h.obs || h.role !== 1 || !h.joined || !h.ws) continue;
+    const m = h.mdl || (h.mdl = mkModel());
+    if (now - m.t < LRN.dt) continue;
+    if (m.rs !== roundStart) { m.rs = roundStart; for (let i = 0; i < M_N; i++) m.n[i] *= LRN.roundDecay; m.t = 0; }   // fade between rounds, keep the tendencies
+    const dt = (now - m.t) / 1000;
+    if (!m.t || dt > 0.5 || h.dash || now < (h.stunUntil || 0) || now < (h.charmUntil || 0) || now < (h.kbUntil || 0) || now < (h.tauntUntil || 0)) {
+      m.t = now; m.x = h.x; m.y = h.y; m.sp = 0; m.hdOk = false; m.ar = h.atkReady; continue;                  // gaps / forced movement are not "habits"
+    }
+    const vx = (h.x - m.x) / dt, vy = (h.y - m.y) / 0.8 / dt, sp = Math.hypot(vx, vy), moving = sp > LRN.spd, was = m.sp > LRN.spd, hd = Math.atan2(vy, vx);
+    let foe = null, fd = Infinity;
+    for (const t of targetsOf(h)) { const d = Math.hypot(t.x - h.x, (t.y - h.y) / 0.8); if (d < fd) { fd = d; foe = t; } }
+    const eng = foe && fd < LRN.engage;
+    if (moving && was && m.hdOk) { const ch = angDiff(hd, m.hd) > 0.8; mew(m, M_CHG, ch ? 1 : 0); if (ch) m.chgT = now; }   // direction changes
+    if (eng) {
+      const ux = (foe.x - h.x) / fd, uy = (foe.y - h.y) / 0.8 / fd;
+      mew(m, M_DIST, fd / LRN.engage);                                  // preferred engagement distance
+      if (moving) {
+        const vt = -(ux * vy - uy * vx) / sp;                           // >0: circles in the + direction around its foe
+        mew(m, M_APPR, (vx * ux + vy * uy) / sp);                       // >0 approaches, <0 retreats
+        mew(m, M_ORB, vt);
+        if (fd < 260) { const fv = velOf(foe, now); if (fv.x * -ux + fv.y / 0.8 * -uy > 60) mew(m, M_APS, vt); }   // side taken when approached
+      }
+    }
+    if (h.atkReady > m.ar + 40) {                                       // an attack/cooldown started since the last sample
+      mew(m, M_STOP, was ? 0 : 1); mew(m, M_ACHG, now - m.chgT < 400 ? 1 : 0);
+      if (eng) mew(m, M_ATKD, fd / LRN.engage);
+    }
+    m.ar = h.atkReady;
+    if (m.thrP && now - m.thrT >= 350) {                                // response to a hostile projectile that came at the player
+      const dx = h.x - m.tx, dy = h.y / 0.8 - m.ty, lat = -dx * m.thrS + dy * m.thrC, dodged = Math.abs(lat) > 25;
+      mew(m, M_EVRE, dodged || (moving && m.thrOk && angDiff(hd, m.thrHd) > 0.8) ? 1 : 0);
+      if (dodged) { const sd = lat > 0 ? 1 : -1; mew(m, M_EVS, sd); if (m.evLast) mew(m, M_EVREP, sd === m.evLast ? 1 : 0); m.evLast = sd; }
+      m.thrP = false;
+    } else if (!m.thrP && now - m.thrT > 600) {
+      let best = null, bal = 1e9;
+      for (const [id, ar] of arrows) {
+        if (id === m.thr) continue;
+        const ow = players.get(ar.owner); if (!ow || rootOf(ow) === rootOf(h) || sameTeam(h, ow)) continue;
+        const ex = h.x - ar.x, ey = h.y / 0.8 - ar.gy, c = Math.cos(ar.a), sn = Math.sin(ar.a), al = ex * c + ey * sn, pp = -ex * sn + ey * c;
+        if (al > 0 && al < 380 && Math.abs(pp) < 70 && al < bal) { bal = al; best = { id, c, sn }; }   // same threat geometry as the bot's own dodge check
+      }
+      if (best) { m.thr = best.id; m.thrP = true; m.thrT = now; m.thrC = best.c; m.thrS = best.sn; m.tx = h.x; m.ty = h.y / 0.8; m.thrHd = hd; m.thrOk = moving; }
+    }
+    m.t = now; m.x = h.x; m.y = h.y; m.sp = sp; m.hd = hd; m.hdOk = moving;
+  }
+}
+// Learned adjustments for one bot decision (all scaled by L = intelligence influence; neutral when evidence is missing).
+function adaptOf(foe, m, L, d, now, bot) {
+  let pc = 0; const cD = mconf(m, M_DIST);                              // >0: opponent likes close range / closing in; <0: keeps its distance
+  if (cD > 0) pc = Math.max(-1, Math.min(1, ((0.4 - m.v[M_DIST]) / 0.3 + m.v[M_APPR]) / 2)) * cD * L;
+  const oi = d < 260 && m.n[M_APS] >= LRN.minN ? M_APS : M_ORB;
+  let pre = 0;                                                          // opponent is about to attack from a habitual pattern while aimed at this bot
+  if (L >= 0.3 && foe.atkReady <= now + 150 && angDiff(foe.aim || 0, Math.atan2((bot.y - foe.y) / 0.8, bot.x - foe.x)) < 0.35) {
+    const eChg = now - m.chgT < 400 ? mconf(m, M_ACHG) * Math.max(0, (m.v[M_ACHG] - 0.4) / 0.6) : 0;
+    const eStp = m.sp < LRN.spd ? mconf(m, M_STOP) * Math.max(0, (m.v[M_STOP] - 0.5) * 2) : 0;
+    pre = L * Math.max(eChg, eStp);
+  }
+  return { adv: 0.85 - 0.12 * Math.max(0, -pc), ret: 0.45 + 0.15 * Math.max(0, pc) - 0.10 * Math.max(0, -pc), os: m.v[oi], orb: L * mbias(m, oi), pre };
+}
+// Aim point for iq>=6 bots: existing velocity lead (lt) refined with what is known about this opponent.
+function learnedLead(m, L, foe, vx, vy, d, v, lt, R, now) {
+  const chg = mconf(m, M_CHG) * Math.max(0, Math.min(1, (m.v[M_CHG] - 0.1) / 0.5));
+  const stp = (foe.atkReady || 0) <= now + 120 ? mconf(m, M_STOP) * Math.max(0, (m.v[M_STOP] - 0.5) * 2) : 0;
+  lt *= (1 - 0.5 * L * chg) * (1 - 0.6 * L * stp);                     // players who reverse often / stop to attack: do not over-lead
+  const vw = v.y / 0.8; let ax = vx + v.x * lt, ay = vy + vw * lt;
+  const oi = d < 260 && m.n[M_APS] >= LRN.minN ? M_APS : M_ORB, oe = L * mbias(m, oi), cr = vx * vw - vy * v.x;
+  if (oe > 0.05 && cr * m.v[oi] > 0) {                                  // habitual circler that is circling now: follow the arc, not the tangent
+    const th = cr / (d * d) * lt, r2 = d + (vx * v.x + vy * vw) / d * lt, ph = Math.atan2(vy, vx) + th;
+    ax += (r2 * Math.cos(ph) - ax) * oe; ay += (r2 * Math.sin(ph) - ay) * oe;
+  }
+  if (R > 200) {                                                        // ranged shot: lead the habitual dodge side (relative to the shot axis)
+    const rp = mconf(m, M_EVREP) * Math.max(0, (m.v[M_EVREP] - 0.5) * 2), ee = L * mbias(m, M_EVS) * (0.6 + 0.4 * rp);
+    if (ee > 0.05) { const al = Math.hypot(ax, ay) || 1, off = Math.sign(m.v[M_EVS]) * ee * Math.min(70, d * 0.12), nx = -ay / al, ny = ax / al; ax += nx * off; ay += ny * off; }
+  }
+  return [ax, ay];
+}
 function botTick(now) {
   if (phase !== 'round') return;
+  learnTick(now);
   for (const p of players.values()) {
     if (!p.ai && !p.skel) continue;
     if (p.role !== 1) { p.dx = p.dy = 0; continue; }
@@ -2998,21 +3092,35 @@ function botTick(now) {
     }
     if (!foe) { p.dx = p.dy = 0; continue; }
     const vx = foe.x - p.x, vy = (foe.y - p.y) / 0.8, d = fd || 1, R = BOT_RANGE[p.cls] || 95;
-    let mx = 0, my = 0;
+    const L = LEARN_STR[iq] || 0, mdl = L > 0 && !foe.unit && !foe.ai ? foe.mdl : null, ad = mdl ? adaptOf(foe, mdl, L, d, now, p) : null;
+    let mx = 0, my = 0, dodged = false;
     if (iq > 0) {
-      if (d > R * 0.85) { const q = steer(p, foe, vx / d, vy / d, now); mx = q.x; my = q.y; }
-      else if (R > 200 && iq >= 3 && d < R * 0.45) { mx = -vx / d; my = -vy / d; }
-      else if (iq >= 4) { if (now > (p.botSg || 0)) { p.botSg = now + 900 + Math.random() * 900; p.botDir = Math.random() < 0.5 ? -1 : 1; } mx = -vy / d * (p.botDir || 1); my = vx / d * (p.botDir || 1); }
+      if (d > R * (ad ? ad.adv : 0.85)) { const q = steer(p, foe, vx / d, vy / d, now); mx = q.x; my = q.y; }
+      else if (R > 200 && iq >= 3 && d < R * (ad ? ad.ret : 0.45)) { mx = -vx / d; my = -vy / d; }
+      else if (iq >= 4) { if (now > (p.botSg || 0)) { p.botSg = now + 900 + Math.random() * 900; p.botDir = Math.random() < 0.5 ? -1 : 1; if (ad && ad.orb > 0.1 && Math.random() < ad.orb) p.botDir = ad.os > 0 ? 1 : -1; } mx = -vy / d * (p.botDir || 1); my = vx / d * (p.botDir || 1); }
       if (iq >= 7) for (const ar of arrows.values()) {
         const ow = players.get(ar.owner);
         if (!ow || rootOf(ow) === rootOf(p) || sameTeam(p, ow)) continue;
         const ex = p.x - ar.x, ey = p.y / 0.8 - ar.gy, c = Math.cos(ar.a), sn = Math.sin(ar.a), al = ex * c + ey * sn, pp = -ex * sn + ey * c;
-        if (al > 0 && al < 380 && Math.abs(pp) < 70) { const sg = pp >= 0 ? 1 : -1; mx = -sn * sg; my = c * sg; break; }
+        if (al > 0 && al < 380 && Math.abs(pp) < 70) {
+          let sg = pp >= 0 ? 1 : -1;
+          if (Math.abs(pp) < 22 && p.ldS && now - (p.ldT || 0) < 3000 && (p.ldN || 0) >= 2) sg = -p.ldS;   // coin-flip case: do not repeat the same dodge side again and again
+          if (now - (p.ldT || 0) > 700) { p.ldN = sg === p.ldS ? (p.ldN || 0) + 1 : 1; p.ldS = sg; } p.ldT = now;
+          mx = -sn * sg; my = c * sg; dodged = true; break;
+        }
       }
     }
+    if (ad && !dodged && ad.pre > 0.3 && now >= (p.preT || 0)) {         // sidestep a habitual attack pattern (once per 1.3 s, lasts ~0.3 s)
+      const fa = foe.aim || 0, sn = Math.sin(fa), c = Math.cos(fa), pp = -(p.x - foe.x) * sn + ((p.y - foe.y) / 0.8) * c;
+      p.preS = Math.abs(pp) < 22 && p.ldS ? -p.ldS : (pp >= 0 ? 1 : -1); p.ldS = p.preS; p.preT = now + 1300; p.preUntil = now + 320; p.preA = fa;
+    }
+    if (!dodged && now < (p.preUntil || 0)) { mx = -Math.sin(p.preA) * p.preS; my = Math.cos(p.preA) * p.preS; }
     p.dx = Math.abs(mx) > 0.38 ? Math.sign(mx) : 0; p.dy = Math.abs(my) > 0.38 ? Math.sign(my) : 0;
     let ax = vx, ay = vy;
-    if (iq >= 6) { const v = velOf(foe, now), lt = Math.min(0.35, d / 800) * (iq - 5) / 5; ax += v.x * lt; ay += v.y / 0.8 * lt; }
+    if (iq >= 6) {
+      const v = velOf(foe, now), lt = Math.min(0.35, d / 800) * (iq - 5) / 5;
+      if (mdl) { const r = learnedLead(mdl, L, foe, vx, vy, d, v, lt, R, now); ax = r[0]; ay = r[1]; } else { ax += v.x * lt; ay += v.y / 0.8 * lt; }
+    }
     setAim(p, Math.atan2(ay, ax) + (Math.random() - 0.5) * (10 - iq) * 0.05);
     if (iq > 0 && d <= R) {
       if (p.cls === 'Archer' || p.cls === 'Reaper') {
@@ -3169,7 +3277,7 @@ wss.on('connection', (ws, req) => {
     clearTimeout(authTimer);
     const ic = (ipConns.get(ip) || 1) - 1; if (ic <= 0) ipConns.delete(ip); else ipConns.set(ip, ic);
     if (bossId === id) bossId = 0;
-    players.delete(id); broadcast({ t: 'leave', id });
+    p.mdl = null; players.delete(id); broadcast({ t: 'leave', id });
     if (phase === 'lobby') checkReady(); else if (phase === 'round') checkRoundEnd();
   });
   ws.on('error', () => {});
