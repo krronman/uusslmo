@@ -906,7 +906,7 @@ const pnScreen=document.getElementById('pnScreen'),pnBody=document.getElementByI
 const pnIsOpen=()=>pnScreen.style.display==='flex',pnClose=()=>{pnScreen.style.display='none'};
 async function pnOpen(){csClose();ttClose();admClose();shopClose();skClose();gmClose();for(const k in keys)keys[k]=false;sendInput();cancelCharge();
  pnScreen.style.display='flex';pnBody.textContent='불러오는 중…';
- try{const r=await fetch('.Patch-notes.txt?_='+Date.now(),{cache:'no-store'});const t=r.ok?(await r.text()).replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'):'';pnBody.textContent=t.trim()?t:'아직 패치 노트가 없습니다.'}
+ try{const r=await fetch('patch-notes.txt?_='+Date.now(),{cache:'no-store'});const t=r.ok?(await r.text()).replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'):'';pnBody.textContent=t.trim()?t:'아직 패치 노트가 없습니다.'}
  catch(e){pnBody.textContent='아직 패치 노트가 없습니다.'}}
 document.getElementById('patchBtn').onclick=e=>{pnOpen();e.currentTarget.blur()};
 // ---- shop / gold ----
