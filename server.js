@@ -615,11 +615,12 @@ const SHIELDER = {
   span: 90 * RAD, block: 0.9,
   Q: { cd: 12000, radius: 2.5 * RADPX, ms: 2000, slow: 0.8, stop: 45 },
   E: { cd: 11000, dist: 3.5 * RADPX, dashMs: 450, dmg: 200, hit: 55, kb: RADPX, kbMs: 300, stun: 500 },
-  R: { cd: 25000, dur: 6000, reduce: 0.3, reflect: 0.4, speed: 0.85 }
+  R: { cd: 25000, dur: 6000, reduce: 0.3, reflect: 0.4, speed: 0.85, mp: 0.5 }
 };
 
+const VULN = { mul: 0.2, ms: 3000 };
 const ASSASSIN = {
-  Q: { cd: 8000, range: 2 * RADPX, width: 45, dmg: 250, markMs: 3000, mark: 0.2 },
+  Q: { cd: 8000, range: 2 * RADPX, width: 45, dmg: 250, markMs: VULN.ms, mark: VULN.mul },
   E: { cd: 10000, dur: 2500, speed: 1.15 },
   R: { cd: 25000, radius: RADPX, dmg: 250 }
 };
@@ -858,6 +859,7 @@ function dmgTo(t, amount, now, src) {
   if (now < t.markUntil) incT += ASSASSIN.Q.mark;
   if (now < t.dmUntil) { const mo = players.get(t.dmBy); incT += mo && now < mo.libUntil ? LUC.mark.ampLib : LUC.mark.amp; }
   let d = (src && src.fixed) ? Math.round(amount0) : (blocked && now < t.hornUntil) ? 0 : Math.max(1, Math.round(amount0 * (1 + incA + incT) * (1 - Math.min(cut, 0.95))));
+  if ((pierce || magic) && t.cls === 'Shielder' && now < t.hornUntil) d = Math.max(1, Math.round(d * SHIELDER.R.mp));
   if (atk0 && atk0.cls === 'AzureDragon' && atk0.id !== t.id) azGain(atk0, d);
   if (t.dummy) { dummyHit(t, d, now); broadcast({ t: 'hit', id: t.id, dmg: d, bl: blocked ? 1 : 0 }); return; }
   let ab = 0;
@@ -936,6 +938,22 @@ function applyStun(t, ms, now) {
   return true;
 }
 
+// ---- public status effects (shared: class skills + admin tool) ----
+const FX_MS = 5000;
+function applyVuln(t, ms, now) { if (t && t.role === 1) t.markUntil = Math.max(t.markUntil || 0, now + ms); }
+function applyTaunt(t, src, ms, now) { t.tauntUntil = now + ms; t.tauntBy = src.id; }
+function applyCharm(t, src, ms, now) { t.charmUntil = now + ms; t.charmBy = src.id; t.chargeStart = 0; }
+function adminStatus(p, q, k, now) {
+  const say = msg => send(p.ws, { t: 'astat', msg });
+  if (k === 'bleed') applyBleed(q, FX_MS, now, null);
+  else if (k === 'vuln') applyVuln(q, FX_MS, now);
+  else if (k === 'burn') applyBurn(q, null, FX_MS, now);
+  else if (k === 'stun') { if (!applyStun(q, FX_MS, now)) say('기절 면역 상태입니다.'); }
+  else if (k === 'taunt' || k === 'charm') {
+    if (p.role !== 1) return say('도발/매혹은 관리자가 생존 중일 때만 사용할 수 있습니다.');
+    if (k === 'taunt') applyTaunt(q, p, FX_MS, now); else applyCharm(q, p, FX_MS, now);
+  }
+}
 const chargeMax = (p, now) => p.cls === 'Reaper' ? REAPER.chargeMs : Math.max(1, ARCHER.charge.maxMs * (now < p.hasteUntil ? ARCHER.E.chargeMul : 1));
 function archerAttack(p, m, now) {
   const st = statsOf(p), o = originOf(p, m), lag = lagOf(m), C = ARCHER.charge;
@@ -1107,7 +1125,7 @@ function gumihoSkill(p, k, m, now) {
     for (const t of targetsOf(p)) {
       const tp = posAt(t, now - lag);
       if (Math.hypot(tp.x - o.x, (tp.y - o.y) / 0.8) > G.R.radius) continue;
-      t.charmUntil = now + G.R.ms; t.charmBy = p.id; t.chargeStart = 0;
+      applyCharm(t, p, G.R.ms, now);
     }
   }
   checkRoundEnd();
@@ -1124,7 +1142,7 @@ function assassinSkill(p, k, m, now) {
       const tp = posAt(t, now - lag);
       if (segDist(tp.x, tp.y / 0.8, gx, gy, ex, ey) > S.width) continue;
       dmgTo(t, S.dmg, now, { x: o.x, y: o.y, by: p });
-      if (t.role === 1) t.markUntil = now + S.markMs;
+      applyVuln(t, S.markMs, now);
     }
   } else {
     let tx = Number(m && m.cx), ty = Number(m && m.cy) + 30;
@@ -1170,7 +1188,7 @@ function shielderSkill(p, k, m, now) {
     broadcast({ t: 'fx', type: 'ring', x: o.x, y: o.y, r: S.radius, dur: 700 });
     for (const t of targetsOf(p)) {
       const tp = posAt(t, now - lag);
-      if (Math.hypot(tp.x - o.x, (tp.y - o.y) / 0.8) <= S.radius) { t.tauntUntil = now + S.ms; t.tauntBy = p.id; }
+      if (Math.hypot(tp.x - o.x, (tp.y - o.y) / 0.8) <= S.radius) applyTaunt(t, p, S.ms, now);
     }
   } else if (k === 'E') {
     const a = p.aim, gx = o.x, gy = o.y / 0.8;
@@ -1221,7 +1239,7 @@ const cleanse = p => { p.burnUntil = p.stunUntil = p.slowUntil = p.tauntUntil = 
 function applyBurn(t, by, ms, now) {
   if (t.role !== 1) return;
   if (!(now < t.burnUntil)) t.burnNext = now + BURN.tickMs;
-  t.burnUntil = now + ms; t.burnBy = by.id;
+  t.burnUntil = now + ms; t.burnBy = by ? by.id : 0;
 }
 function wallDist(x, gy, a) {
   if (mapId === 2) {
@@ -1541,6 +1559,11 @@ function stepUnits(dt, now) {
       } else if (gdist(u, own) > 2.5 * RADPX) {
         const d = gdist(u, own); dx = (own.x - u.x) / d; dy = ((own.y - u.y) / 0.8) / d;
         u.face = dx >= 0 ? 1 : -1;
+      }
+      if (u.cmd && now >= u.tauntUntil) {
+        const d = gdist(u, u.cmd);
+        if (d <= 18 || now > u.cmd.until) u.cmd = null;
+        else { const q = steer(u, u.cmd, (u.cmd.x - u.x) / d, ((u.cmd.y - u.y) / 0.8) / d, now); dx = q.x; dy = q.y; mul = 1; u.face = dx >= 0 ? 1 : -1; }
       }
       for (const v of units.values()) {
         if (v === u) continue;
@@ -3148,7 +3171,7 @@ wss.on('connection', (ws, req) => {
   players.set(id, p);
   const authTimer = setTimeout(() => { if (!(p.user || p.guest)) { try { ws.close(); } catch (e) {} } }, AUTH_TIMEOUT);
   pruneChat();
-  send(ws, { t: 'hello', v: PROTO, id, map: mapId, scale: mapScale, rt: ROUND_MS, mode: gameMode, arena: { CX, CY, RX, RY }, pred: predCfg() });
+  send(ws, { t: 'hello', v: PROTO, id, rs: REAPER.soul, map: mapId, scale: mapScale, rt: ROUND_MS, mode: gameMode, arena: { CX, CY, RX, RY }, pred: predCfg() });
   send(ws, { t: 'history', log: chatLog.map(c => ({ name: c.name, text: c.text, sys: c.sys ? 1 : 0, age: Date.now() - c.ts })) });
 
   ws.on('pong', () => { p.alive = true; p.missed = 0; if (p.pingAt) { const r = Date.now() - p.pingAt; p.rtt = p.rtt ? p.rtt * 0.7 + r * 0.3 : r; } });
@@ -3197,9 +3220,12 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'team') {
       const q = players.get(Number(m.id));
       if (p.user === ADMIN_ID && gameMode === 'team' && phase === 'lobby' && q && q.joined && !q.obs && [0, 1, 2].includes(m.team)) { q.team = m.team; sysChat(q.name + (q.team ? ' joined the ' + TEAM_NAME[q.team] + ' team.' : ' left their team.')); }
-    } else if (m.t === 'bleed') {
+    } else if (m.t === 'status') {
       const q = players.get(Number(m.id));
-      if (p.user === ADMIN_ID && phase === 'round' && q && q.joined && q.role === 1) applyBleed(q, 5000, Date.now(), null);
+      if (p.user === ADMIN_ID && phase === 'round' && q && q.id !== p.id && q.joined && q.role === 1) adminStatus(p, q, String(m.k), Date.now());
+    } else if (m.t === 'umove') {
+      const u = units.get(Number(m.id));
+      if (p.cls === 'Tower' && inPlay(p) && PRACT() && u && u.owner === p.id && Number.isFinite(m.x) && Number.isFinite(m.y)) { const c = clampArena({ x: m.x, y: m.y }); u.cmd = { x: c.x, y: c.y, until: Date.now() + 15000 }; u.pdT = 0; }
     } else if (m.t === 'boss') {
       const q = players.get(Number(m.id));
       if (p.user === ADMIN_ID && gameMode === 'boss' && phase === 'lobby' && q && q.joined && !q.obs && !q.skel) { bossId = bossId === q.id ? 0 : q.id; sysChat(bossId ? q.name + ' is the Boss.' : 'Boss designation cleared.'); }
