@@ -146,11 +146,12 @@ body.mob #pbHud{left:calc(8px + env(safe-area-inset-left,0px));top:calc(136px + 
 #mapBtn{position:fixed;right:12px;top:50%;margin-top:118px;width:150px;padding:8px 0;border:2px solid #fff;border-radius:8px;background:rgba(20,30,60,.8);color:#fff;font:700 14px 'Galmuri11',system-ui,sans-serif;cursor:pointer;z-index:4}
 #modeBtn{position:fixed;right:12px;top:50%;margin-top:162px;width:150px;padding:8px 0;border:2px solid #fff;border-radius:8px;background:rgba(20,30,60,.8);color:#fff;font:700 14px 'Galmuri11',system-ui,sans-serif;cursor:pointer;z-index:4;display:none}
 #modeBtn:hover{background:rgba(20,30,60,.95)}
-#pMenu{position:fixed;display:none;z-index:6;min-width:130px;padding:8px;background:#1b1d40;border:3px solid #7b72e8;border-radius:6px;font:13px 'Galmuri11',system-ui,sans-serif;color:#fff}
+#pMenu{position:fixed;display:none;z-index:6;min-width:150px;padding:8px;background:#1b1d40;border:3px solid #7b72e8;border-radius:6px;font:13px 'Galmuri11',system-ui,sans-serif;color:#fff}
 #pmName{margin-bottom:6px;font-weight:700;color:#ffd66b;text-align:center}
 #pMenu button{display:block;width:100%;margin-top:4px;padding:5px 8px;background:#0f1030;color:#fff;border:2px solid #5b55a8;border-radius:4px;font:inherit;cursor:pointer}
 #pMenu button:hover{border-color:#ffd66b}
 #pmKick{background:#5a1420;border-color:#ff6b6b}
+#pmFx{display:none;grid-template-columns:1fr 1fr;gap:4px;margin-top:4px}#pmFx button{margin-top:0}
 #pmTeams{display:none;gap:4px}
 #pmTeams button{margin-top:4px}
 #pmTeams button[data-t="1"]{border-color:#ff4d4d}
@@ -259,7 +260,7 @@ body.mob #clBody{height:110px}
 <button id="classBtn" aria-label="class"></button>
 <button id="titleBtn" aria-label="title"></button>
 <button id="mapBtn"></button><button id="modeBtn"></button><button id="aiBtn">🤖 AI 추가</button>
-<div id="pMenu"><div id="pmName"></div><button id="pmBoss">👑 보스 지정</button><button id="pmBleed">🩸 출혈 부여 (5초)</button><button id="pmKick">[Kick]</button><div id="pmTeams"><button data-t="1">Red</button><button data-t="2">Blue</button><button data-t="0">None</button></div></div>
+<div id="pMenu"><div id="pmName"></div><button id="pmBoss">👑 보스 지정</button><div id="pmFx"><button data-k="bleed">🩸 출혈</button><button data-k="vuln">🎯 취약</button><button data-k="burn">🔥 화염</button><button data-k="stun">💫 기절</button><button data-k="taunt">📣 도발</button><button data-k="charm">💗 매혹</button></div><button id="pmKick">[Kick]</button><div id="pmTeams"><button data-t="1">Red</button><button data-t="2">Blue</button><button data-t="0">None</button></div></div>
 <button id="shopBtn" aria-label="shop"></button>
 <button id="skinBtn" aria-label="skins"></button>
 <div id="goldBar"><span id="goldTx">0</span></div><div id="winBar">🏆 승수 <span id="winTx">0</span></div>
@@ -410,7 +411,7 @@ function netApply(m){
  return{t:'state',ph:m.ph,left:m.left,p:Array.from(NSYNC.ents.values(),e=>Object.assign({},e)),ff:NSYNC.ff,sb:NSYNC.sb,fg:NSYNC.fg,dmy:NSYNC.dmy,s:m.s,vc:m.vc}}
  function hm(m){
   if(m.t==='sd'){m=netApply(m);if(!m)return}else if(m.t==='state'&&m.s!==undefined)netFull(m);
-  if(m.t==='hello'){if(m.v!==PROTO_V){try{if(!sessionStorage.getItem('pv')){sessionStorage.setItem('pv','1');location.reload();return}}catch(err){}}myId=m.id;lastSent='';roundMs=m.rt||roundMs;arena=m.arena;mapId=m.map||0;setWorld(m.scale);gameMode=m.mode||'ffa';bg=bgs[mapId];PRED=m.pred||{};pend.clear()}
+  if(m.t==='hello'){if(m.v!==PROTO_V){try{if(!sessionStorage.getItem('pv')){sessionStorage.setItem('pv','1');location.reload();return}}catch(err){}}myId=m.id;lastSent='';roundMs=m.rt||roundMs;arena=m.arena;mapId=m.map||0;setWorld(m.scale);gameMode=m.mode||'ffa';bg=bgs[mapId];PRED=m.pred||{};pend.clear();if(m.rs){const rc=CHARS.find(c=>c&&c.id==='Reaper');if(rc)rc.skills[0].desc=reaperDesc(m.rs);if(csIsOpen())csRender()}}
   else if(m.t==='mode'){gameMode=m.m}
   else if(m.t==='rtime'){roundMs=m.ms;rtDirty=false;if(m.err)toast('게임 시간을 설정할 수 없습니다. (로비에서만, 10초~60분)');rtRender(true)}
   else if(m.t==='reap'){mySouls=m.s||[];mySoulQ=m.q||[];skIcons()}
@@ -477,6 +478,7 @@ function netApply(m){
   else if(m.t==='fxcut'){for(let i=fxs.length-1;i>=0;i--)if(fxs[i].ow===m.ow&&(fxs[i].type==='beam'||fxs[i].type==='pillar'))fxs.splice(i,1)}
   else if(m.t==='cbuy'){toast(m.msg||'');csBuyArm=0;if(csIsOpen())csRender()}
   else if(m.t==='shopmsg'){toast(m.msg||'')}
+  else if(m.t==='astat'){toast(m.msg||'')}
   else if(m.t==='gadmin'){gmReply(m)}
   else if(m.t==='gc'){gcS={l:m.l,s:m.s,ch:performance.now()+m.ch}}
   else if(m.t==='fx'){if(eatEcho(m))return;m.t0=performance.now();if(m.g){const go=others.get(m.g);if(go)go.shot=m.t0}if(!(m.by===myId&&(m.type==='cone'||m.type==='gslash')&&!m.tint&&!m.sq))fxs.push(m);
@@ -579,21 +581,37 @@ addEventListener('keydown',e=>{
  if(!e.repeat){if(e.code===kb.atk)pressAtk();const sk=skOfKey(e.code);if(sk)pressSkill(sk)}
  const mv=mvAll(e.code);if(mv.length){for(const m of mv)keys[m]=true;sendInput();e.preventDefault()}});
 addEventListener('keyup',e=>{if(e.code===kb.atk&&chargeT0)archerRelease();const mv=mvAll(e.code);if(mv.length){for(const m of mv)keys[m]=false;sendInput()}});
-addEventListener('blur',()=>{for(const k in keys)keys[k]=false;sendInput();cancelCharge()});
+addEventListener('blur',()=>{mAtk=false;for(const k in keys)keys[k]=false;sendInput();cancelCharge()});
 const readyBtn=document.getElementById('readyBtn'),classBtn=document.getElementById('classBtn'),skillbar=document.getElementById('skillbar');
 const modeBtn=document.getElementById('modeBtn');modeBtn.onclick=()=>{tx({t:'mode',m:gameMode==='ffa'?'team':gameMode==='team'?'boss':'ffa'});modeBtn.blur()};
 // ---- admin player menu ----
-const pMenu=document.getElementById('pMenu'),pmName=document.getElementById('pmName'),pmKick=document.getElementById('pmKick'),pmBoss=document.getElementById('pmBoss'),pmTeams=document.getElementById('pmTeams');let pmId=0;
+const pMenu=document.getElementById('pMenu'),pmName=document.getElementById('pmName'),pmKick=document.getElementById('pmKick'),pmBoss=document.getElementById('pmBoss'),pmTeams=document.getElementById('pmTeams'),pmFx=document.getElementById('pmFx');let pmId=0;
 function pmHide(){pMenu.style.display='none';pmId=0}
-function pmShow(id,x,y){const o=others.get(id);if(!o)return;pmId=id;pmName.textContent=o.name||('Player'+id);pmKick.style.display=id===myId?'none':'block';pmBoss.style.display=(gameMode==='boss'&&phase==='lobby')?'block':'none';pmBoss.textContent=o.bs?'👑 보스 해제':'👑 보스 지정';pmTeams.style.display=(gameMode==='team'&&phase==='lobby')?'flex':'none';pmBleed.style.display=phase==='round'?'block':'none';pMenu.style.display='block';
+function pmShow(id,x,y){const o=others.get(id);if(!o)return;pmId=id;pmName.textContent=o.name||('Player'+id);pmKick.style.display=id===myId?'none':'block';pmBoss.style.display=(gameMode==='boss'&&phase==='lobby')?'block':'none';pmBoss.textContent=o.bs?'👑 보스 해제':'👑 보스 지정';pmTeams.style.display=(gameMode==='team'&&phase==='lobby')?'flex':'none';pmFx.style.display=phase==='round'&&id!==myId?'grid':'none';pMenu.style.display='block';
  pMenu.style.left=Math.max(4,Math.min(innerWidth-pMenu.offsetWidth-4,x))+'px';pMenu.style.top=Math.max(4,Math.min(innerHeight-pMenu.offsetHeight-4,y))+'px'}
+let mAtk=false,towerSel=0,towerDest=null;
+function pickPl(cx,cy,noSelf){const wx=(cx*dpr-ox)/scale,wy=(cy*dpr-oy)/scale;let best=0,bd=48;
+ for(const [id,o] of others){if(o.ut||o.skl||o.x===undefined||(noSelf&&id===myId))continue;const d=Math.hypot(wx-o.x,wy-(o.y-30));if(d<bd){bd=d;best=id}}return best}
+function pickMerc(cx,cy){const wx=(cx*dpr-ox)/scale,wy=(cy*dpr-oy)/scale;let best=0,bd=44;
+ for(const [id,o] of others){if(!o.ut||o.ow!==myId||o.x===undefined)continue;const d=Math.hypot(wx-o.x,wy-(o.y-30));if(d<bd){bd=d;best=id}}return best}
+cv.addEventListener('mousedown',e=>{
+ if(e.button!==0||!joined||obs||myRole===2||anyWinOpen()||document.activeElement===chatEl)return;
+ if(myCls==='Tower'){const u=pickMerc(e.clientX,e.clientY);
+  if(u){towerSel=towerSel===u?0:u;return}
+  if(towerSel&&others.has(towerSel)){const wx=(e.clientX*dpr-ox)/scale,wy=(e.clientY*dpr-oy)/scale;tx({t:'umove',id:towerSel,x:Math.round(wx),y:Math.round(wy)});towerDest={x:wx,y:wy,t:performance.now()};towerSel=0;return}}
+ if(MOB)return;
+ if(isAdmin&&pickPl(e.clientX,e.clientY,true))return;
+ mAtk=true;pressAtk()});
+addEventListener('mouseup',e=>{if(e.button===0&&mAtk){mAtk=false;if(chargeT0)archerRelease()}});
 cv.addEventListener('click',e=>{if(!isAdmin||!joined||anyWinOpen()){pmHide();return}
- const wx=(e.clientX*dpr-ox)/scale,wy=(e.clientY*dpr-oy)/scale;let best=0,bd=48;
- for(const [id,o] of others){if(o.ut||o.skl||o.x===undefined)continue;const d=Math.hypot(wx-o.x,wy-(o.y-30));if(d<bd){bd=d;best=id}}
+ const best=pickPl(e.clientX,e.clientY,phase==='round');
  if(best)pmShow(best,e.clientX,e.clientY);else pmHide()});
+function drawTowerSel(t){
+ if(towerSel){const o=others.get(towerSel);if(!o||myCls!=='Tower')towerSel=0;else{ctx.save();ctx.strokeStyle='#ffe066';ctx.lineWidth=3;ctx.setLineDash([6,4]);ctx.beginPath();ctx.ellipse(o.x,o.y-2,30,11,0,0,7);ctx.stroke();ctx.restore()}}
+ if(towerDest){const a=(t-towerDest.t)/1500;if(a>=1)towerDest=null;else{ctx.save();ctx.globalAlpha=1-a;ctx.strokeStyle='#7dffb2';ctx.lineWidth=3;ctx.beginPath();ctx.ellipse(towerDest.x,towerDest.y,22+a*10,8+a*4,0,0,7);ctx.stroke();ctx.restore()}}}
 pmKick.onclick=()=>{if(pmId)tx({t:'kick',id:pmId});pmHide()};
 pmBoss.onclick=()=>{if(pmId)tx({t:'boss',id:pmId});pmHide()};
-pmBleed.onclick=()=>{if(pmId)tx({t:'bleed',id:pmId});pmHide()};
+pmFx.onclick=e=>{const k=e.target.dataset&&e.target.dataset.k;if(k&&pmId)tx({t:'status',id:pmId,k});pmHide()};
 pmTeams.onclick=e=>{const t=e.target.dataset&&e.target.dataset.t;if(t!==undefined&&pmId)tx({t:'team',id:pmId,team:+t});pmHide()};
 addEventListener('keydown',e=>{if(e.key==='Escape')pmHide()});
 const AZ_MAX=3500;const azG=document.createElement('div');azG.id='azG';azG.innerHTML='<div class="b"></div><div class="f"></div><span></span>';document.body.appendChild(azG);
@@ -664,6 +682,7 @@ readyBtn.onclick=()=>{tx({t:'ready'});readyBtn.blur()};
 
 // ---- character select screen (image-based UI) ----
 const IMG_W=1482,IMG_H=1002,SLOT_X=[78,261,439,619,799],SLOT_Y=[177,343,509,676],SLOT_W=157,SLOT_H=152;
+const reaperDesc=s=>'공격키를 누르고 있으면 회색 반투명 원이 중심에서 바깥으로 커집니다(1.5초에 최대, 최대 범위 반경 1.5 radpx 외곽선 표시). 차징 시간에 따라 피해 50~270 물리, 영혼 생성 확률 '+Math.round(s[0]*100)+'~'+Math.round(s[1]*100)+'%. 범위 내 모든 적에게 피해, 공격 후 0.7초 간격.';
 const CHARS=[
  {id:'Knight',ko:'기사',img:'knight.png',stats:{hp:1200,atk:150},rng:'1 radpx (근접)',
   style:'최전선 브루저. 단단한 근접 전사로, 띄우기와 둔화로 적을 묶어둡니다.',
@@ -685,7 +704,7 @@ const CHARS=[
    {icon:'🔰',name:'방패',key:'패시브',types:['def'],desc:'방패가 향한 90° 방향의 물리 기본 공격·투사체는 받는 피해 90% 감소.'},
    {icon:'📣',name:'도발',key:'Q · 12초',types:['cc'],desc:'2.5 radpx 안의 적을 2초간 끌어당김(이속 20% 감소).'},
    {icon:'💥',name:'실드 태클',key:'E · 11초',types:['phys','util','cc'],desc:'3.5 radpx 돌진: 200 피해, 밀쳐내고 0.5초간 띄움.'},
-   {icon:'📯',name:'혼 가드',key:'R · 25초',types:['def','buff'],desc:'6초간 못 막은 물리 피해 -30%, 막은 피해 무효, 근접 40% 반사, 투사체 튕김 (이속 -15%).'}]},
+   {icon:'📯',name:'혼 가드',key:'R · 25초',types:['def','buff'],desc:'6초간 물리 -30%(막은 피해 무효·근접 40% 반사·투사체 튕김), 마법·관통 피해 -50%, 이속 -15%.'}]},
  {id:'Assassin',ko:'암살자',img:'assassin.png',stats:{hp:1000,atk:135},rng:'1 radpx (근접)',
   style:'근접 암살형 딜러. 은신으로 접근해 모든 방어를 무시하는 일격을 꽂아 넣습니다.',
   skills:[
@@ -735,7 +754,7 @@ const CHARS=[
 {id:'Tower',ko:'타워',img:'tower.png',stats:{hp:2200,atk:100},rng:'근접',
   style:'덩치 큰 요새. 용병을 끊임없이 소환해 전선을 만들고, 포격으로 한 번에 쓸어버립니다.',
   skills:[
-   {icon:'🏹',name:'용병',key:'패시브',types:['summon'],desc:'8초마다 보병 또는 궁수를 무작위로 1기 소환. (보병 HP 350·공격 50 / 궁수 HP 200·공격 60·사거리 3 radpx)'},
+   {icon:'🏹',name:'용병',key:'패시브',types:['summon'],desc:'8초마다 보병 또는 궁수를 무작위로 1기 소환. (보병 HP 350·공격 50 / 궁수 HP 200·공격 60·사거리 3 radpx) 용병 클릭 후 지도 클릭: 해당 위치로 우선 이동.'},
    {icon:'💣',name:'포격',key:'Q · 10초',types:['phys'],desc:'마우스 위치로 포탄 발사: 반경 1.5 radpx 안의 모든 적에게 220 물리 피해.'},
    {icon:'🔧',name:'수리',key:'E · 15초',types:['heal','summon'],desc:'잃은 체력의 20%를 회복하고 보병 1기를 즉시 소환합니다.'},
    {icon:'🛡️',name:'항전',key:'R · 25초',types:['buff'],desc:'10초간 일반 공격마다 화살 2발(각 150 단일 물리, 사거리 4 radpx) 추가 발사, 용병 소환 주기 3초.'}]},
@@ -763,7 +782,7 @@ const CHARS=[
  {id:'Reaper',ko:'리퍼',img:'reaper.png',stats:{hp:1200,atk:'50~270'},rng:'0.3~1.5 radpx (원형 범위)',
    style:'낫을 휘둘러 영혼을 수확하고, 영혼으로 해골 군단을 일으키는 소환 계열 캐릭터.',
    skills:[
-    {icon:'🌀',name:'수확의 낫',key:'패시브',types:['phys'],desc:'공격키를 누르고 있으면 회색 반투명 원이 중심에서 바깥으로 커집니다(1.5초에 최대, 최대 범위 반경 1.5 radpx 외곽선 표시). 차징 시간에 따라 피해 50~270 물리, 영혼 생성 확률 5~20%. 범위 내 모든 적에게 피해, 공격 후 0.7초 간격.'},
+    {icon:'🌀',name:'수확의 낫',key:'패시브',types:['phys'],desc:reaperDesc([.05,.3])},
     {icon:'👻',name:'영혼',key:'패시브 (Q 슬롯)',types:['summon'],desc:'공격이 적중한 플레이어 위치에 확률로 [영혼]이 생성되고, 가까이 가면 자동 수집(최대 5개). 플레이어가 죽으면 누가 죽였든 사망 위치에 [영혼]이 생성되며 리퍼 누구나 수집 가능. 보유 수는 스킬창에 표시됩니다.'},
     {icon:'☠️',name:'데드 어라이즈',key:'E · 쿨타임 없음',types:['summon'],desc:'영혼 1개(가장 최근)를 소모해 그 직업의 해골을 소환. 공격으로 얻은 영혼은 원 직업 능력치·피해·공격속도의 70%, 사망으로 얻은 영혼은 100%. 해당 직업 무기를 들고 적 탐색, 일반 공격, 패시브, Q, E를 자동으로 사용(R 불가).'},
     {icon:'⚰️',name:'불멸의 창조',key:'R · 25초',types:['summon'],desc:'모든 영혼을 소모해 마지막으로 얻은 영혼 직업의 거대 해골 소환: 크기·피격 판정 1.5배, 체력은 소모한 영혼 직업 최대 체력의 합, 능력치는 영혼 종류(70%/100%)의 평균 비율 적용, R 사용 불가.'}]},
@@ -1914,6 +1933,7 @@ function draw(t){
  drawGhosts(t);
  drawDummies(t);
  for(const [id,o] of vis){if(id===myId&&o.iv)ctx.globalAlpha=.4;drawPlayer(o,id===myId);ctx.globalAlpha=1}
+ drawTowerSel(t);
  for(const [id,o] of vis){const b=bubbles.get(id);if(b){if(t>b.until)bubbles.delete(id);else drawBubble(o,b)}}
  drawArrows(t);drawHits(t);drawPbFog();updateSkillbar(t);
  updateBanner(t);
