@@ -2976,7 +2976,7 @@ const randClass = cur => { const l = CLASS_LIST.filter(c => c !== cur && !ADMIN_
 function addBot(cls, iq) {
   if (players.size >= MAX_PLAYERS) return null;
   const id = nextId++, p = mkPlayer(id, null);
-  p.ai = true; p.iq = Number.isInteger(iq) && iq >= 0 && iq <= 10 ? iq : 5; p.aiRand = cls === 'random'; p.name = 'AI ' + nextBotNo(); p.user = null; p.joined = true; p.ready = true; p.gold = 0; p.skins = []; p.eqs = {};
+  p.ai = true; p.iq = Number.isInteger(iq) && iq >= 0 && iq <= MASTER_IQ ? iq : 5; p.aiRand = cls === 'random'; p.name = 'AI ' + nextBotNo(); p.user = null; p.joined = true; p.ready = true; p.gold = 0; p.skins = []; p.eqs = {};
   p.cls = p.aiRand ? randClass('') : cls; resetCombat(p);
   players.set(id, p); return p;
 }
@@ -3010,7 +3010,7 @@ function velOf(t, now) {
 // persists across rounds while the player stays connected. Fixed-size typed arrays of exponentially-weighted estimates (v) and
 // decayed observation counts (n); no per-action history is stored. Sampled at 10 Hz from existing data (positions, p.atkReady, arrows).
 const LRN = { dt: 100, alpha: 0.12, minN: 3.5, fullN: 7, spd: 70, engage: 520, roundDecay: 0.7 };
-const LEARN_STR = [0, 0, 0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1];   // influence of learned data per intelligence level
+const LEARN_STR = [0, 0, 0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1, 1];   // influence of learned data per intelligence level
 const M_ORB = 0, M_APPR = 1, M_CHG = 2, M_DIST = 3, M_STOP = 4, M_ACHG = 5, M_ATKD = 6, M_EVS = 7, M_EVREP = 8, M_EVRE = 9, M_APS = 10, M_N = 11;
 const mkModel = () => ({ v: new Float32Array(M_N), n: new Float32Array(M_N), t: 0, x: 0, y: 0, sp: 0, hd: 0, hdOk: false, chgT: 0, ar: 0, rs: 0, thr: 0, thrP: false, thrT: 0, thrC: 0, thrS: 0, tx: 0, ty: 0, thrHd: 0, thrOk: false, evLast: 0 });
 const mew = (m, i, x) => { const n = m.n[i] * (1 - LRN.alpha) + 1; m.v[i] = m.n[i] ? m.v[i] + (x - m.v[i]) / n : x; m.n[i] = n; };   // n saturates near 1/alpha (old data fades)
@@ -3098,6 +3098,327 @@ function learnedLead(m, L, foe, vx, vy, d, v, lt, R, now) {
   }
   return [ax, ay];
 }
+// ---- MASTER AI (iq 11): class policies + combo state machines; same inputs/rules as a human (doAttack/doSkill/dx,dy/aim only) ----
+const MASTER_IQ = 11;
+const MSTAT = { cast: {}, fail: {}, combo: {} };
+const MCOMBO = { Assassin: 'EQRQ', SwordMaster: 'QER', Knight: 'QRE', Archer: 'RQE', Gamer: 'QQRE', Berserker: 'QERQ' };
+const mInc = (o, a, b) => { const m = o[a] || (o[a] = {}); m[b] = (m[b] || 0) + 1; };
+const mgd = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) / 0.8);
+const mAng = (p, pt) => Math.atan2((pt.y - p.y) / 0.8, pt.x - p.x);
+function mRay(p, a, pt) { const ex = pt.x - p.x, ey = (pt.y - p.y) / 0.8; return { al: ex * Math.cos(a) + ey * Math.sin(a), lat: Math.abs(-ex * Math.sin(a) + ey * Math.cos(a)) }; }
+const mSig = p => p.cdQ + '|' + p.cdE + '|' + p.cdR + '|' + (p.gCopy ? p.gCopy.length : 0) + '|' + (p.smSaved ? 1 : 0) + '|' + (p.axes ? p.axes.map(a => a.s).join('') : '') + '|' + (p.fires ? p.fires.length : 0) + (p.qNext ? 1 : 0) + (p.myTurn ? 1 : 0) + '|' + (p.souls ? p.souls.length : 0) + '|' + (p.buy || 0) + '|' + (p.dim | 0);
+const mState = p => p.mst || (p.mst = { tgt: 0, tgtT: 0, log: [], cp: 0, logT: 0, retry: {}, sideT: 0, side: 1, engT: 0, qAt: 0, rAt: 0, eAt: 0, rWait: 0, sgT: 0, sgUntil: 0, sgDir: 1, lastFoe: 0 });
+function mLog(p, st, ch, now) {                                   // combo tracker: pointer into the intended order; unrelated casts are ignored, early casts of a later step are reported
+  const exp = MCOMBO[p.cls]; if (!exp) return;
+  if (st.cp > 0 && now - st.logT > 8000) { mInc(MSTAT.fail, p.cls, 'timeout@' + exp[st.cp]); st.cp = 0; }
+  st.logT = now;
+  if (ch === exp[st.cp]) { if (st.cp === 0) mInc(MSTAT.combo, p.cls, 'start'); if (++st.cp === exp.length) { mInc(MSTAT.combo, p.cls, 'done'); st.cp = 0; } }
+  else if (ch === exp[0]) { if (st.cp > 0) mInc(MSTAT.fail, p.cls, 'restart@' + exp[st.cp]); st.cp = 1; mInc(MSTAT.combo, p.cls, 'start'); }
+  else if (st.cp > 0 && exp.indexOf(ch, st.cp + 1) > 0) { mInc(MSTAT.fail, p.cls, 'skip:' + exp[st.cp] + '>' + ch); }
+}
+const mOk = (p, k, now, st) => now >= p['cd' + k] && now >= (st.retry[k] || 0) && canAct(p, now) && !p.dash && !p.skel && !(k === 'R' && p.noR);
+function mCast(p, st, k, pt, now, tag) {
+  const before = mSig(p), c0 = p.cls;
+  doSkill(p, k, { cx: pt.x, cy: pt.y });
+  if (mSig(p) === before) { st.retry[k] = now + 150; mInc(MSTAT.fail, c0, k + ':rejected'); return false; }
+  mInc(MSTAT.cast, c0, k); mLog(p, st, tag || k, now); return true;
+}
+// ---- prediction (velocity + intercept for projectile speed) ----
+function mLead(p, f, now, spd) {
+  if (now < (f.stunUntil || 0) || now < (f.charmUntil || 0)) return { x: f.x, y: f.y };
+  const v = velOf(f, now); let px = f.x, py = f.y;
+  for (let i = 0; i < 3; i++) { const t = Math.min(0.9, mgd(p, { x: px, y: py }) / spd); px = f.x + v.x * t; py = f.y + v.y * t; }
+  const c = clampArena({ x: px, y: py }); return c;
+}
+const mDefended = (f, now) => now < (f.hornUntil || 0) || (f.shield > 0 && now < (f.shUntil || 0)) || airImmune(f, now) || now < (f.insUntil || 0);
+// ---- target selection (re-evaluated every 350 ms; sticky unless clearly better) ----
+function mTarget(p, st, now) {
+  const cur = st.tgt && (players.get(st.tgt) || units.get(st.tgt));
+  if (cur && cur.role === 1 && now - st.tgtT < 350 && now >= (cur.invisUntil || 0) && targetsOf(p).includes(cur)) return cur;
+  let best = null, bs = Infinity;
+  for (const t of targetsOf(p)) {
+    if (now < (t.invisUntil || 0)) continue;
+    const d = mgd(p, t), hp = t.mh ? t.hp / t.mh : 1;
+    let sc = d - (1 - hp) * 320 - (t.hp <= 300 ? 160 : 0) - (now < (t.markUntil || 0) ? 60 : 0) - (now < (t.stunUntil || 0) ? 80 : 0) + (t.unit ? 140 : 0) + (mDefended(t, now) ? 120 : 0);
+    if (!t.unit && t.aim !== undefined && d < 420 && angDiff(t.aim, mAng(t, p)) < 0.3 && t.atkReady <= now + 400) sc -= 90;   // immediate threat: aimed at me and ready
+    if (t === cur) sc *= 0.8;
+    if (sc < bs) { bs = sc; best = t; }
+  }
+  st.tgt = best ? best.id : 0; st.tgtT = now; return best;
+}
+// ---- movement controller: approach / hold band / retreat / sidestep; steer handles walls ----
+function mMove(p, st, f, d, w, now) {
+  const vx = f.x - p.x, vy = (f.y - p.y) / 0.8, dd = d || 1;
+  let mx = 0, my = 0;
+  if (w.to) { const q = { x: w.to.x, y: w.to.y }, tv = mgd(p, q) || 1; const s = steer(p, q, (q.x - p.x) / tv, ((q.y - p.y) / 0.8) / tv, now); mx = s.x; my = s.y; }
+  else if (d > w.r + (w.tol || 30)) { const s = steer(p, f, vx / dd, vy / dd, now); mx = s.x; my = s.y; }
+  else if (w.kite !== false && d < w.r - (w.tol || 30)) { mx = -vx / dd; my = -vy / dd; }
+  else if (w.strafe) { if (now > st.sideT) { st.sideT = now + 700 + Math.random() * 800; st.side = Math.random() < 0.5 ? -1 : 1; } mx = -vy / dd * st.side; my = vx / dd * st.side; }
+  // incoming projectile dodge (same threat geometry as lower levels; never while charging a shot that needs the aim line)
+  for (const ar of arrows.values()) {
+    const ow = players.get(ar.owner); if (!ow || rootOf(ow) === rootOf(p) || sameTeam(p, ow) || ar.kd === 'axe') continue;
+    const ex = p.x - ar.x, ey = p.y / 0.8 - ar.gy, c = Math.cos(ar.a), sn = Math.sin(ar.a), al = ex * c + ey * sn, pp = -ex * sn + ey * c;
+    if (al > 0 && al < 380 && Math.abs(pp) < 70 + (ar.radius || 0) * 0.5 && !w.noDodge) {
+      let sg = pp >= 0 ? 1 : -1;
+      if (Math.abs(pp) < 22 && p.ldS && now - (p.ldT || 0) < 3000 && (p.ldN || 0) >= 2) sg = -p.ldS;
+      if (now - (p.ldT || 0) > 700) { p.ldN = sg === p.ldS ? (p.ldN || 0) + 1 : 1; p.ldS = sg; } p.ldT = now;
+      mx = -sn * sg; my = c * sg; break;
+    }
+  }
+  // pre-emptive sidestep against a ranged foe that is aimed at me and about to fire
+  if (!w.noDodge && !w.to && d > 160 && f.aim !== undefined && !f.unit && (BOT_RANGE[f.cls] || 95) > 200 && f.atkReady <= now + 120 && angDiff(f.aim, mAng(f, p)) < 0.22 && now >= st.sgT) { st.sgT = now + 1300; st.sgUntil = now + 300; st.sgDir = Math.random() < 0.5 ? -1 : 1; }
+  if (now < st.sgUntil && !w.noDodge) { const a = mAng(p, f); mx = -Math.sin(a) * st.sgDir; my = Math.cos(a) * st.sgDir; }
+  p.dx = Math.abs(mx) > 0.38 ? Math.sign(mx) : 0; p.dy = Math.abs(my) > 0.38 ? Math.sign(my) : 0;
+}
+const mAim = (p, pt) => setAim(p, mAng(p, pt));
+function mAtk(p, now, f, reach) { if (now >= p.atkReady && mgd(p, f) <= reach && canAct(p, now)) doAttack(p, {}); }
+// ---- class policies: each returns the movement wish; actions go through doSkill/doAttack ----
+function mAssassin(p, f, c, now) {
+  const st = c.st, inv = now < p.invisUntil, d = c.d, pt = mLead(p, f, now, 4000);
+  if (now - roundStart < 1000 && !st.fight) return { r: 360, tol: 60, kite: false };           // opening: wait ~1 s
+  st.fight = true;
+  mAim(p, pt);
+  const ray = mRay(p, mAng(p, pt), pt);
+  if (!inv && mOk(p, 'E', now, st) && d > 220 && mOk(p, 'Q', now, st)) mCast(p, st, 'E', pt, now);
+  else if (mOk(p, 'Q', now, st) && ray.al < ASSASSIN.Q.range - 5 && ray.lat < ASSASSIN.Q.width - 6 && d < 215) { if (mCast(p, st, 'Q', pt, now)) st.qAt = now; }
+  else if (mOk(p, 'R', now, st) && d < 330 && !mDefended(f, now) && (now - st.qAt < 1500 || now < p.cdQ || f.hp <= 300)) { const g = { x: pt.x, y: pt.y - 30 }; if (mCast(p, st, 'R', g, now)) st.rAt = now; }
+  else mAtk(p, now, f, 112);
+  return { r: inv ? 50 : 85, tol: 20, kite: false, noDodge: inv };
+}
+function mSwordMaster(p, f, c, now) {
+  const st = c.st, d = c.d, pt = mLead(p, f, now, SM.Q.spd), ray = mRay(p, mAng(p, pt), pt);
+  mAim(p, d < 200 ? f : pt);
+  const L = p.smLast;
+  if (L && !p.smSaved && mOk(p, 'E', now, st) && now >= p.kbUntil && !p.dash && (L.k === 'Q' ? ray.lat < SM.Q.radius + 30 && d < 700 : d < ATK.range + 30)) { mCast(p, st, 'E', pt, now); }
+  else if (mOk(p, 'Q', now, st) && d < 650 && ray.lat < SM.Q.radius - 30 && (d > 120 || !p.smAura)) { mCast(p, st, 'Q', pt, now); }
+  else if (mOk(p, 'R', now, st) && d < 520 && ((L && L.k === 'Q') || d < 300)) mCast(p, st, 'R', pt, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  return { r: 80, tol: 22, kite: false };
+}
+function kRdmg(kx, ky, fx, fy) {                                 // exact Knight-R geometry (ring of 8 swords + centre), ground space
+  const g = ky / 0.8, h = fy / 0.8, S = KNIGHT.R; let dm = 0;
+  for (let n = 0; n < S.swords; n++) { const a = n * 2 * Math.PI / S.swords; if (Math.hypot(fx - (kx + Math.cos(a) * S.ring), h - (g + Math.sin(a) * S.ring)) <= S.radius + 10) dm += S.dmg; }
+  if (Math.hypot(fx - kx, h - g) <= S.cRadius + 10) dm += S.cdmg;
+  return dm;
+}
+function mKnight(p, f, c, now) {
+  const st = c.st, d = c.d, pt = { x: f.x, y: f.y }, v = velOf(f, now), fp = { x: f.x - v.x * 0.05, y: f.y - v.y * 0.05 };
+  mAim(p, f);
+  const stunned = now < (f.stunUntil || 0), dm = kRdmg(p.x, p.y, fp.x, fp.y);
+  const near = d < 330 && now >= p.cdR;
+  if (mOk(p, 'Q', now, st) && d < KNIGHT.Q.range - 25 && angDiff(p.aim, mAng(p, f)) < 0.5) { if (mCast(p, st, 'Q', pt, now)) st.qAt = now; }
+  else if (mOk(p, 'R', now, st) && d < KNIGHT.R.cRadius && !mDefended(f, now) && (now - st.qAt < 2600 || p.cdQ > now + 1200 || f.hp <= 460)) {
+    if (!st.rWait) st.rWait = now;
+    if (dm >= 460 || f.hp <= dm || (stunned && dm >= 340) || (now - st.rWait > 900 && dm >= 340) || (now - st.rWait > 1800 && dm >= 220)) { if (mCast(p, st, 'R', pt, now)) { st.rAt = now; st.rWait = 0; } }
+  }
+  else if (mOk(p, 'E', now, st) && (now - st.rAt < 3000 && now > st.rAt || (p.hp < p.mh * 0.7 && d < 260) || (d < 190 && f.atkReady <= now + 200 && !f.unit && !(p.cdR <= now && now - st.qAt < 2600)))) mCast(p, st, 'E', pt, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  if (!near || st.rWait === 0 && d > 330) return { r: 85, tol: 22, kite: false };
+  // positioning: choose the step (8 dirs or stay) that maximises Knight-R damage on the target's current spot
+  let best = null, bs = -1;
+  for (let i = -1; i < 8; i++) {
+    const a = i * Math.PI / 4, sx = i < 0 ? 0 : Math.cos(a) * SPEED * 0.2, sy = i < 0 ? 0 : Math.sin(a) * SPEED * 0.2 * 0.8, nx = p.x + sx, ny = p.y + sy, nd = Math.hypot(fp.x - nx, (fp.y - ny) / 0.8);
+    const sc = kRdmg(nx, ny, fp.x, fp.y) * 2 - Math.abs(nd - 150) * 0.2 + (i < 0 ? 5 : 0);
+    if (sc > bs) { bs = sc; best = { x: nx, y: ny }; }
+  }
+  return { to: best && (best.x !== p.x || best.y !== p.y) ? best : null, r: 150, tol: 90, kite: false };
+}
+function mArcherHits(p, a, pt) { let n = 0; for (let i = 0; i < ARCHER.Q.arrows; i++) { const r = mRay(p, a + (i - 3) * ARCHER.Q.step, pt); if (r.al > -10 && r.lat <= ARROW.radius + 6) n++; } return n; }
+function mArcher(p, f, c, now) {
+  const st = c.st, d = c.d, haste = now < p.hasteUntil, stunned = now < (f.stunUntil || 0), pt = mLead(p, f, now, ARROW.speed * 1.2);
+  mAim(p, pt);
+  const ray = mRay(p, p.aim, pt);
+  if (!p.chargeStart) {
+    if (mOk(p, 'R', now, st) && d < 460 && ray.lat < ARCHER.R.radius * 0.6 && !mDefended(f, now) && !stunned) mCast(p, st, 'R', pt, now);
+    else if (mOk(p, 'Q', now, st) && (mArcherHits(p, mAng(p, f), f) >= 5 || (mArcherHits(p, mAng(p, f), f) >= 3 && (f.hp <= 400 || stunned)))) { mAim(p, f); if (mCast(p, st, 'Q', f, now)) st.qAt = now; }
+    else if (mOk(p, 'E', now, st) && now - (st.qAt || 0) < 2500 && p.cdQ > now) mCast(p, st, 'E', f, now);
+    else if (d < 560 && now >= p.atkReady - 60 && canAct(p, now) && ray.lat < 60) { p.chargeStart = now; st.botCh = haste ? 40 : d < 160 ? 500 : Math.min(2000, 800 + d * 2.2); }
+  } else if (now - p.chargeStart >= st.botCh) { mAim(p, pt); doAttack(p, {}); }
+  const rush = stunned || (p.cdQ <= now && d < 200);
+  if (rush) return { r: 45, tol: 10, kite: false, noDodge: true };
+  if (now >= p.cdR) return { r: 330, tol: 60 };
+  return { r: 340, tol: 70, strafe: d < 420 };
+}
+// ---- Gamer: draw/use cycle with copied-skill gating by real mechanics ----
+function mCopyReady(e, p, f, d, st, now) {
+  const key = e.cls + ':' + e.k + (e.lf || ''), ray = mRay(p, p.aim, f), aim = ray.lat < 80;
+  switch (key) {
+    case 'Knight:Q': return d < 215 && angDiff(p.aim, mAng(p, f)) < 0.5;
+    case 'Knight:E': return d < 320 || p.hp < p.mh * 0.8;
+    case 'Archer:Q': return d < 170 && aim;
+    case 'Shielder:Q': return d < 270;
+    case 'Shielder:E': return d > 100 && d < 380 && aim;
+    case 'Assassin:Q': return d < 215 && ray.lat < 40;
+    case 'Assassin:E': return d > 120;
+    case 'Lucifer:Q': case 'Lucifer:E': return d < 330 && ray.lat < 60 && (key.endsWith('a') ? ray.al < 700 : true);
+    case 'Lucifer:Qa': return d < 700 && ray.lat < 60;
+    case 'Lucifer:Ea': return d < 170;
+    case 'Lucifer:Qd': return d < 420 && aim;
+    case 'SwordMaster:Q': return d < 600 && ray.lat < 130;
+    case 'SwordMaster:E': return !!p.gLast && (p.gLast.ranged ? ray.lat < 90 : d < 130);
+    case 'Tower:Q': return d < 620;
+    case 'Tower:E': return p.hp < p.mh * 0.85 || true;
+    case 'Financier:E': return p.hp > 160 && d < 300;
+    case 'Celestial:Q': return d < 200;
+    case 'Berserker:Q': return d < 440 && aim;
+    case 'Berserker:E': return d < 160;
+  }
+  return d < 300;
+}
+function mGamer(p, f, c, now) {
+  const st = c.st, d = c.d, cheat = now < p.gCheatUntil, pt = mLead(p, f, now, ARROW.speed), have = (p.gCopy || []).length;
+  mAim(p, d < 140 ? f : pt);
+  let acted = false;
+  if (!cheat && mOk(p, 'R', now, st) && d < 520 && (st.cp === 2 || now - roundStart > 6000)) acted = mCast(p, st, 'R', pt, now);
+  else if (cheat && mOk(p, 'E', now, st)) acted = mCast(p, st, 'E', pt, now);
+  else if (!cheat && mOk(p, 'E', now, st) && d < 600 && (p.cdR - now > 9000 || p.hp < p.mh * 0.55)) acted = mCast(p, st, 'E', pt, now);
+  if (acted) { /* one skill decision per tick: lets R/E resolve before the next draw */ }
+  else if (have) {
+    st.holdFrom = st.holdFrom || now;
+    const hold = now - st.holdFrom, ready = p.gCopy.every(e => mCopyReady(e, p, f, d, st, now)) || (hold > (cheat ? 350 : 2200) && d < 600);
+    if (mOk(p, 'Q', now, st) && ready && mCast(p, st, 'Q', pt, now, 'Q')) st.holdFrom = 0;
+  } else {
+    st.holdFrom = 0;
+    if (mOk(p, 'Q', now, st) && d < 520) mCast(p, st, 'Q', pt, now, 'Q');
+  }
+  if (p.gNext === 1) { if (d < GAMER.atk.range - 20 && mRay(p, p.aim, pt).lat < 50) mAtk(p, now, f, 9999); } else mAtk(p, now, f, ATK.range - 8);
+  return { r: 95, tol: 25, kite: false };
+}
+// ---- Berserker: axe state machine (held / flying / landed) + retrieval race ----
+function mBerserker(p, f, c, now) {
+  const st = c.st, d = c.d, axes = p.axes || [], held = axes.some(a => a.s === 0), landed = axes.filter(a => a.s === 2), flying = axes.some(a => a.s === 1);
+  const pt = mLead(p, f, now, BERS.Q.spd * 0.95);
+  mAim(p, d < 130 ? f : pt);
+  const ray = mRay(p, p.aim, pt), enc = a => (a.s === 0 ? mgd(p, f) : mgd(a, f)) <= BERS.E.r - 10;
+  let go = null;
+  if (mOk(p, 'E', now, st) && axes.some(enc) && !mDefended(f, now)) mCast(p, st, 'E', pt, now);
+  else if (mOk(p, 'R', now, st) && d < 430 && now >= p.bRUntil && ((st.cp === 2) || now - roundStart > 5000)) mCast(p, st, 'R', pt, now);
+  else if (held && mOk(p, 'Q', now, st) && d < BERS.Q.range - 40 && ray.lat < BERS.Q.hit - 6 + (f.hr || 0)) mCast(p, st, 'Q', pt, now);
+  else if (!held && landed.length && mOk(p, 'Q', now, st) && (now - (st.landT || now) > 600)) { if (landed.some(a => mgd(a, f) < mgd(p, a))) mCast(p, st, 'Q', pt, now, 'Q'); }   // recall (instant) only when the foe would reach the axe first
+  else mAtk(p, now, f, ATK.range - 8);
+  if (!landed.length) st.landT = 0; else if (!st.landT) st.landT = now;
+  if (!held && landed.length) {                                    // retrieval decision: nearer to the axe than the foe -> walk and pick it up
+    let a0 = landed[0]; for (const a of landed) if (mgd(p, a) < mgd(p, a0)) a0 = a;
+    const mine = mgd(p, a0), theirs = mgd(f, a0);
+    if (mine < theirs + 20 || d > 260) go = { x: a0.x, y: a0.y };
+  }
+  if (go) return { to: go, r: 0, noDodge: false };
+  return { r: held ? 150 : 90, tol: 40, kite: false };
+}
+// ---- other classes (no scripted combo): policies derived from the real skill mechanics ----
+function mShielder(p, f, c, now) {
+  const st = c.st, d = c.d; mAim(p, f);
+  const dp = mRay(p, mAng(p, f), f);
+  if (mOk(p, 'Q', now, st) && d < SHIELDER.Q.radius - 20 && d > 90) mCast(p, st, 'Q', f, now);
+  else if (mOk(p, 'E', now, st) && d > 130 && d < SHIELDER.E.dist - 30 && dp.lat < 40) mCast(p, st, 'E', f, now);
+  else if (mOk(p, 'R', now, st) && d < 230 && (f.atkReady <= now + 300 || p.hp < p.mh * 0.8 || (BOT_RANGE[f.cls] || 95) > 200 || now < (f.markUntil || 0))) mCast(p, st, 'R', f, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  return { r: 80, tol: 22, kite: false };
+}
+function mGumiho(p, f, c, now) {
+  const st = c.st, d = c.d, pt = mLead(p, f, now, GUMIHO.atk.speed), nf = p.fires.length, charmed = now < f.charmUntil && f.charmBy === p.id; mAim(p, pt);
+  if (mOk(p, 'R', now, st) && d < GUMIHO.R.radius - 30 && now >= (f.charmUntil || 0)) mCast(p, st, 'R', f, now);
+  else if (nf >= 3 && !p.eNext && mOk(p, 'E', now, st) && d < 400) mCast(p, st, 'E', f, now);
+  else if (nf === 0 && !p.qNext && mOk(p, 'Q', now, st) && d < GUMIHO.atk.range) mCast(p, st, 'Q', f, now);
+  if (d < GUMIHO.atk.range - 15 && mRay(p, p.aim, pt).lat < 70) mAtk(p, now, f, 9999);
+  if (charmed) return { r: 400, tol: 20, noDodge: true };            // charmed foe walks at 40 % speed and cannot act: back off and keep shooting
+  return { r: 290, tol: 60, strafe: d < 340 };
+}
+function mLucifer(p, f, c, now) {
+  const st = c.st, d = c.d, pt = mLead(p, f, now, LUC.base.spd); mAim(p, pt);
+  const ray = mRay(p, p.aim, pt), lf = p.lf, aligned = ray.lat < 60;
+  if (lf === '') {
+    const pref = p.hp < p.mh * 0.6 ? 'Q' : 'E', alt = pref === 'Q' ? 'E' : 'Q';       // pending transform: a hit by Q makes the Angel, by E the Devil
+    if (mOk(p, 'R', now, st) && d < 420 && !p.lUsed) mCast(p, st, 'R', pt, now);
+    else if (mOk(p, pref, now, st) && d < LUC[pref].range + 40 && aligned) mCast(p, st, pref, pt, now);
+    else if (mOk(p, alt, now, st) && d < LUC[alt].range + 40 && aligned) mCast(p, st, alt, pt, now);
+  } else if (lf === 'a') {
+    if (mOk(p, 'R', now, st) && d < LUC.pure.r1 - 40) mCast(p, st, 'R', pt, now);
+    else if (mOk(p, 'Q', now, st) && d < 650 && aligned) mCast(p, st, 'Q', pt, now);
+    else if (mOk(p, 'E', now, st) && d < LUC.sanct.r - 30 && p.hp < p.mh * 0.9) mCast(p, st, 'E', pt, now);
+  } else {
+    if (mOk(p, 'R', now, st) && d < 420) mCast(p, st, 'R', pt, now);
+    else if (mOk(p, 'E', now, st) && targetsOf(p).some(t => now < t.dmUntil && t.dmBy === p.id)) mCast(p, st, 'E', pt, now);
+    else if (mOk(p, 'Q', now, st) && d < 420 && aligned) mCast(p, st, 'Q', pt, now);
+  }
+  if (d < LUC.base.range - 20 && aligned) mAtk(p, now, f, 9999);
+  return { r: 300, tol: 60, strafe: d < 380 };
+}
+function mGambler(p, f, c, now) {                                   // uses only the public chamber counts (live/blank remaining), never the hidden order
+  const st = c.st, d = c.d, pt = mLead(p, f, now, GAMBLER.spd); mAim(p, pt);
+  const rest = p.ch ? p.ch.slice(p.chi) : [], live = rest.filter(Boolean).length, blank = rest.length - live, fl = rest.length ? live / rest.length : 0.5;
+  if (p.myTurn) mAtk(p, now, f, 9999);
+  else if (mOk(p, 'R', now, st) && fl >= 0.6 && d < 500 && rest.length >= 3) mCast(p, st, 'R', pt, now);
+  else if (mOk(p, 'Q', now, st) && blank > live && rest.length >= 3) mCast(p, st, 'Q', pt, now);
+  else if (mOk(p, 'E', now, st) && fl <= 0.34 && p.hp > 450 && rest.length >= 2) mCast(p, st, 'E', pt, now);
+  else if (d < GAMBLER.range - 20 && mRay(p, p.aim, pt).lat < 50 && !p.reloadUntil) mAtk(p, now, f, 9999);
+  return { r: 330, tol: 70, strafe: d < 400 };
+}
+function mCelestial(p, f, c, now) {
+  const st = c.st, d = c.d; mAim(p, f);
+  if ((p.dim || 0) >= 40 && mOk(p, 'E', now, st) && d < 260 && (p.cdQ <= now + 300 || p.dim >= 120)) mCast(p, st, 'E', f, now);
+  else if (mOk(p, 'Q', now, st) && d < CEL.Q.r - 40) mCast(p, st, 'Q', f, now);
+  else if (mOk(p, 'R', now, st) && d < CEL.R.r - 60 && (p.cdQ > now || f.hp < 450)) mCast(p, st, 'R', f, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  return { r: 90, tol: 25, kite: false };
+}
+function mReaper(p, f, c, now) {
+  const st = c.st, d = c.d, pt = mLead(p, f, now, 4000); mAim(p, pt);
+  const souls = (p.souls || []).length;
+  if (!p.chargeStart) {
+    if (mOk(p, 'R', now, st) && souls >= 3 && d < 520) mCast(p, st, 'R', f, now);
+    else if (mOk(p, 'E', now, st) && souls >= 1 && d < 600) mCast(p, st, 'E', f, now);
+    else if (d <= REAPER.rMax * 0.95 + 30 && now >= p.atkReady - 60 && canAct(p, now)) { p.chargeStart = now; st.botCh = d < 90 ? 500 : 1300; }
+  } else if (now - p.chargeStart >= st.botCh || (d > REAPER.rMax * 1.1)) doAttack(p, {});
+  let orb = null, ob = 1e9;                                          // dropped soul orbs are worth walking to when the foe is not on top of us
+  if (souls < REAPER.maxSouls && d > 150) for (const s of soulOrbs.values()) { if (s.o && s.o !== p.id) continue; const e = mgd(p, s); if (e < ob && e < 420 && e < mgd(f, s) + 40) { ob = e; orb = s; } }
+  if (orb) return { to: orb, r: 0 };
+  return { r: 120, tol: 30, kite: false };
+}
+function mTower(p, f, c, now) {
+  const st = c.st, d = c.d; mAim(p, f);
+  if (mOk(p, 'Q', now, st) && d < 640 && d > 120) { const pt = mLead(p, f, now, TOWER.Q.speed); mCast(p, st, 'Q', pt, now); }
+  else if (mOk(p, 'E', now, st) && (p.hp < p.mh * 0.75 || now - roundStart > 4000)) mCast(p, st, 'E', f, now);
+  else if (mOk(p, 'R', now, st) && d < 420) mCast(p, st, 'R', f, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  return { r: 100, tol: 30, kite: false };
+}
+function mFinancier(p, f, c, now) {
+  const st = c.st, d = c.d; mAim(p, f);
+  if (p.buy) { const t = players.get(p.buy); if (mOk(p, 'Q', now, st) && (!t || t.role !== 1 || stockPL(p, t) > 8 || now - (st.buyAt || now) > 9000)) mCast(p, st, 'Q', f, now); }
+  else if (mOk(p, 'Q', now, st) && p.hp > 800 && d < 700 && now - (st.buyAt || -1e9) > 12000) { if (mCast(p, st, 'Q', { x: f.x, y: f.y - 24 }, now)) st.buyAt = now; }
+  if (mOk(p, 'R', now, st) && p.hp > 700 && d < 400) mCast(p, st, 'R', f, now);
+  else if (mOk(p, 'E', now, st) && p.hp > 200 && (p.hp < p.mh * 0.65 && d < 300 || d < 160 && f.atkReady <= now + 200)) mCast(p, st, 'E', f, now);
+  else mAtk(p, now, f, ATK.range - 8);
+  return { r: 85, tol: 22, kite: false };
+}
+function mPlum(p, f, c, now) {
+  const st = c.st, d = c.d; mAim(p, f);
+  if (now >= (st.pbT || 0)) { st.pbT = now + 450; plumBot(p, f, now); }
+  if (d < ATK.range - 8) mAtk(p, now, f, 9999);
+  return { r: 90, tol: 25, kite: false };
+}
+function mAzure(p, f, c, now) {
+  const st = c.st, d = c.d, pt = mLead(p, f, now, 2000); mAim(p, pt);
+  const ray = mRay(p, p.aim, pt);
+  if (mOk(p, 'R', now, st) && (p.azG || 0) >= AZ.gMax && !azActive(p, now)) mCast(p, st, 'R', pt, now);
+  else if (mOk(p, 'E', now, st) && d < AZ.E.dist + 100 && ray.lat < 70) mCast(p, st, 'E', pt, now);
+  else if (mOk(p, 'Q', now, st) && d < 560 && d > 150) mCast(p, st, 'Q', pt, now);
+  if (d < 440 && ray.lat < 70) mAtk(p, now, f, 9999);
+  return { r: 300, tol: 70, strafe: d < 360 };
+}
+const MPOL = { Assassin: mAssassin, SwordMaster: mSwordMaster, Knight: mKnight, Archer: mArcher, Gamer: mGamer, Berserker: mBerserker, Shielder: mShielder, Gumiho: mGumiho, Lucifer: mLucifer, Gambler: mGambler, Celestial: mCelestial, Reaper: mReaper, Tower: mTower, Financier: mFinancier, PlumBlossom: mPlum, AzureDragon: mAzure };
+function masterTick(p, now) {
+  const st = mState(p);
+  if (!canAct(p, now) || p.dash) { if (!p.dash) p.dx = p.dy = 0; return; }
+  const f = mTarget(p, st, now);
+  if (!f) { p.dx = p.dy = 0; return; }
+  if (st.lastFoe !== f.id) { st.lastFoe = f.id; st.fight = st.fight || false; }
+  const d = mgd(p, f), c = { st, d };
+  let w;
+  try { w = (MPOL[p.cls] || mShielder)(p, f, c, now); } catch (e) { w = { r: 95, tol: 20 }; tickErr(e); }
+  mMove(p, st, f, d, w || { r: 95, tol: 20 }, now);
+}
 function botTick(now) {
   if (phase !== 'round') return;
   learnTick(now);
@@ -3106,6 +3427,7 @@ function botTick(now) {
     if (p.role !== 1) { p.dx = p.dy = 0; continue; }
     if (now < (p.botT || 0)) continue;
     const iq = iqOf(p);
+    if (iq >= MASTER_IQ) { p.botT = now; masterTick(p, now); continue; }
     p.botT = now + Math.round(380 - iq * 32);
     let foe = null, fs = Infinity, fd = Infinity;
     for (const t of targetsOf(p)) {
@@ -3236,7 +3558,7 @@ wss.on('connection', (ws, req) => {
       const q = players.get(Number(m.id));
       const adm = p.user === ADMIN_ID;
       if ((adm || (aiSolo(p) && q && q.soloOwner === p.id)) && phase === 'lobby' && q && q.ai) {
-        if (Number.isInteger(m.iq) && m.iq >= 0 && m.iq <= 10) q.iq = m.iq;
+        if (Number.isInteger(m.iq) && m.iq >= 0 && m.iq <= MASTER_IQ) q.iq = m.iq;
         if (m.cls === 'random' || (CLASS_LIST.includes(m.cls) && (adm || !ADMIN_ONLY.has(m.cls)))) {
           const same = m.cls === 'random' ? q.aiRand : (!q.aiRand && q.cls === m.cls);
           if (!same) { q.aiRand = m.cls === 'random'; q.cls = q.aiRand ? randClass(q.cls) : m.cls; resetCombat(q); }
