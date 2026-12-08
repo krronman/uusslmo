@@ -968,7 +968,7 @@ if(MOB){addEventListener('contextmenu',e=>e.preventDefault());chatEl.addEventLis
 const aiBtn=document.getElementById('aiBtn'),aiScreen=document.getElementById('aiScreen'),aiNew=document.getElementById('aiNew'),aiListEl=document.getElementById('aiList');let aiSig='',aiPerm=false,aiMax=10;function aiBtnShow(){const on=phase==='lobby'&&(isAdmin||aiPerm)&&!obs&&joined;aiBtn.style.display=on?'block':'none';if(!on)aiClose()}
 function aiOpts(sel){sel.textContent='';const r=document.createElement('option');r.value='random';r.textContent='🎲 랜덤 (매 라운드 변경)';sel.appendChild(r);for(const c of CHARS.filter(c=>c&&c.id)){const o=document.createElement('option');o.value=c.id;o.textContent=c.ko;sel.appendChild(o)}}
 aiOpts(aiNew);
-const aiIq=document.getElementById('aiIq');function aiIqOpts(sel){sel.textContent='';for(let i=0;i<=10;i++){const o=document.createElement('option');o.value=i;o.textContent='지능 '+i;sel.appendChild(o)}sel.title='0: 정지·스킬 없음 / 10: 최고 난이도'}
+const aiIq=document.getElementById('aiIq');function aiIqOpts(sel){sel.textContent='';for(let i=0;i<=11;i++){const o=document.createElement('option');o.value=i;o.textContent=i===11?'MASTER':'지능 '+i;sel.appendChild(o)}sel.title='0: 정지·스킬 없음 / 10: 상급 / MASTER: 클래스별 콤보·예측 조준·위치 선정'}
 aiIqOpts(aiIq);aiIq.value=5;
 function aiIsOpen(){return aiScreen.style.display==='flex'}
 function aiClose(){aiScreen.style.display='none'}
