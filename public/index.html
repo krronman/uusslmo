@@ -482,9 +482,13 @@ function netApply(m){
   else if(m.t==='gadmin'){gmReply(m)}
   else if(m.t==='gc'){gcS={l:m.l,s:m.s,ch:performance.now()+m.ch}}
   else if(m.t==='fx'){if(eatEcho(m))return;m.t0=performance.now();if(m.g){const go=others.get(m.g);if(go)go.shot=m.t0}if(!(m.by===myId&&(m.type==='cone'||m.type==='gslash')&&!m.tint&&!m.sq))fxs.push(m);
-   if(m.by&&m.type==='disc'){const o=others.get(m.by);if(o)o.spin=m.t0}else if(m.by&&m.type!=='azbeam'&&m.type!=='azstrike'){const o=others.get(m.by);if(o&&!(m.by===myId&&o.sw&&performance.now()-o.sw.t0<500))startSwing(o,m.a,m.span,m.dur)}}
+   if(m.by&&m.type==='disc'){const o=others.get(m.by);if(o)o.spin=m.t0}else if(m.by&&(m.type==='dsthrust'||m.type==='dsslash')){const o=others.get(m.by);if(o)(o.dsw=o.dsw||[])[m.type==='dsthrust'?0:1]={t0:m.t0,dur:m.dur,a:m.a}}else if(m.by&&m.type!=='azbeam'&&m.type!=='azstrike'){const o=others.get(m.by);if(o&&!(m.by===myId&&o.sw&&performance.now()-o.sw.t0<500))startSwing(o,m.a,m.span,m.dur)}}
   else if(m.t==='rv'){rv={n:m.n,i:m.i,live:m.live,blank:m.blank,rlEnd:m.rl?performance.now()+m.rl:0}}
   else if(m.t==='stk'){if(!m.id)stk={id:0,name:'',pl:0,hist:[]};else{if(stk.id!==m.id)stk={id:m.id,name:m.n||'',pl:m.pl,hist:[]};stk.pl=m.pl;stk.hist.push(m.pl);if(stk.hist.length>90)stk.hist.shift()}}
+  else if(m.t==='dsn')dsNotes.push({id:m.id,l:m.l,at:performance.now()+m.ms});
+  else if(m.t==='dsx'){const i=dsNotes.findIndex(n=>n.id===m.id);if(i>=0){dsFl.push({l:dsNotes[i].l,t0:performance.now()});dsNotes.splice(i,1)}}
+  else if(m.t==='dsr')dsRL=m.n;
+  else if(m.t==='dsclr'){dsNotes=[];dsRL=0}
   else if(m.t==='kill')addKill(m);
   else if(m.t==='hit'){hits.push({id:m.id,dmg:m.dmg,bl:m.bl,t0:performance.now()});if(m.id<0)dmyHit.set(m.id,performance.now())}
   else if(m.t==='tinfo'){myTitles=m.list||[];myEq=m.eq||null;ttRender()}
@@ -543,7 +547,7 @@ let chargeT0=0,hasteLocal=0,mySouls=[];const CHARGE_MS=2000,RCH_MS=1500;
 let foxes=[],ghosts=[],toastT=0,soulOrbs=[],mySoulQ=[];
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>{el.style.display='none'},1500)}
 let rtt=60,lastSent='',atkLocal=0,myAim=0,mWx=0,mWy=0,mouseOn=false,aimSent=0,aimSentT=0;
-const ATK_CD={Knight:700,Archer:800,Shielder:800,Assassin:600,Gumiho:700,Lucifer:900,Gambler:600,SwordMaster:400,Tower:2000,Financier:900,Gamer:700,Celestial:800,Reaper:700,Berserker:900,PlumBlossom:800,AzureDragon:800},arrowsC=[];
+const ATK_CD={Knight:700,Archer:800,Shielder:800,Assassin:600,Gumiho:700,Lucifer:900,Gambler:600,SwordMaster:400,Tower:2000,Financier:900,Gamer:700,Celestial:800,Reaper:700,Berserker:900,PlumBlossom:800,AzureDragon:800,DoubleSword:900},arrowsC=[];
 const angDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b)),lerpAng=(a,b,t)=>a+angDiff(b,a)*t;
 let mcx=0,mcy=0,camX=W/2,camY=WH/2,spX=0,spY=0,spDrag=null;
 cv.addEventListener('mousedown',e=>{if(e.button!==0||myRole!==2||obs)return;spDrag={x:e.clientX,y:e.clientY};cv.style.cursor='grabbing'});
@@ -616,7 +620,7 @@ pmTeams.onclick=e=>{const t=e.target.dataset&&e.target.dataset.t;if(t!==undefine
 addEventListener('keydown',e=>{if(e.key==='Escape')pmHide()});
 const AZ_MAX=3500;const azG=document.createElement('div');azG.id='azG';azG.innerHTML='<div class="b"></div><div class="f"></div><span></span>';document.body.appendChild(azG);
 const mapBtn=document.getElementById('mapBtn');mapBtn.onclick=()=>{tx({t:'map',id:(mapId+1)%MAPS.length});mapBtn.blur()};
-const SKB={Knight:['⚔️','💨','🗡️'],Archer:['🌧️','⚡','🐉'],Shielder:['📣','💥','📯'],Assassin:['🔪','👻','🌀'],Gumiho:['✨','💫','💗'],Lucifer:['☀️','🔥','⚖️'],'Lucifer:a':['🌟','⛪','🕊️'],'Lucifer:d':['💣','🩸','😈'],Gambler:['🔄','🎲','🔫'],SwordMaster:['🌙','💾','✨'],Tower:['💣','🔧','🛡️'],Financier:['📈','🛡️','🏦'],Gamer:['📋','🎁','💻'],Celestial:['🪐','⚪','🌌'],Reaper:['👻','☠️','⚰️'],Berserker:['🪓','💥','😡'],PlumBlossom:['🧘','🗡️','🌸']};
+const SKB={Knight:['⚔️','💨','🗡️'],Archer:['🌧️','⚡','🐉'],Shielder:['📣','💥','📯'],Assassin:['🔪','👻','🌀'],Gumiho:['✨','💫','💗'],Lucifer:['☀️','🔥','⚖️'],'Lucifer:a':['🌟','⛪','🕊️'],'Lucifer:d':['💣','🩸','😈'],Gambler:['🔄','🎲','🔫'],SwordMaster:['🌙','💾','✨'],Tower:['💣','🔧','🛡️'],Financier:['📈','🛡️','🏦'],Gamer:['📋','🎁','💻'],Celestial:['🪐','⚪','🌌'],Reaper:['👻','☠️','⚰️'],Berserker:['🪓','💥','😡'],PlumBlossom:['🧘','🗡️','🌸'],DoubleSword:['🗡️','💨','🌀']};
 function skIcons(){const ic=SKB[myForm?myCls+':'+myForm:myCls]||SKB[myCls];if(!ic)return;skillbar.querySelectorAll('.sk').forEach((el,i)=>{el.querySelector('span').textContent=ic[i];if(i===0){const rp=myCls==='Reaper';el.classList.toggle('passive',rp);if(rp){el.querySelector('span').textContent='👻 '+mySouls.length+'/5';el.title='영혼: '+(mySouls.map((c,i)=>{const x=CHARS.find(q=>q&&q.id===c);return (x?x.ko:c)+(mySoulQ[i]?'(100%)':'(70%)')}).join(', ')||'없음')}else el.title=''}})}
 const tx=o=>ws.readyState===1&&ws.send(JSON.stringify(o));
 setTimeout(()=>tx({t:'ping',c:performance.now()}),600);setInterval(()=>tx({t:'ping',c:performance.now()}),2000);
@@ -793,6 +797,13 @@ const CHARS=[
     {icon:'🪓',name:'도끼',key:'Q · 1초',types:['phys'],desc:'도끼를 바라보는 방향으로 4 radpx 던져 적중한 적에게 250 물리 피해(적마다 1회). 도끼는 떨어진 자리에 남고, 던진 동안 공격력은 50으로 감소. 도끼에 가까이 가면 자동 회수하며 회수 시 E 쿨타임 1초 감소.'},
     {icon:'💥',name:'대지 강타',key:'E · 15초',types:['phys','cc'],desc:'도끼를 들고 있으면 자신의 위치, 떨어뜨렸다면 도끼가 있는 위치를 중심으로 반경 1.5 radpx 내 모든 적에게 100 물리 피해와 1초 기절.'},
     {icon:'😡',name:'버서커',key:'R · 25초',types:['buff'],desc:'10초간 도끼가 2개로 증가, 공격력 +30%(일반 공격과 모든 스킬), Q 쿨타임 제거. E 사용 시 두 도끼의 위치 모두에 대지 강타 발동.'}]},
+{id:'DoubleSword',ko:'우검좌도',img:'player.png',stats:{hp:1200,atk:140},rng:'1.5 radpx (근접)',
+ style:'양손에 검과 도를 든 근접 검객. 박자에 맞춰 떨어지는 검 노트를 베어 공격을 키우고, 난격으로 적진을 휘젓습니다.',
+ skills:[
+  {icon:'🎼',name:'검술',key:'패시브',types:['buff'],desc:'검 모양 노트가 두 줄(왼쪽: 일반 공격, 오른쪽: Q)로 일정 간격마다 떨어집니다. 노트가 판정선에 닿을 때 해당 줄의 공격을 사용하면 그 공격의 크기 +50%, 피해 +30%.'},
+  {icon:'🗡️',name:'도 (刀)',key:'Q · 0.9초',types:['phys'],desc:'전방 1.3 radpx 부채꼴 베기: 140 물리 피해.'},
+  {icon:'💨',name:'자참난격',key:'E · 12초',types:['phys','util'],desc:'3 radpx 돌진. 1 radpx 이동할 때마다 그 위치에서 일반 공격과 Q를 동시에 발동(각각 노트 판정).'},
+  {icon:'🌀',name:'무간극도검술',key:'R · 25초',types:['buff','phys'],desc:'노트가 2배로 늘어나며, 일반 공격+Q로 노트를 총 12개 적중시킬 때까지 지속. 일반 공격 노트 적중: 사거리 +1 radpx, 출혈 3초. Q 노트 적중: 반경 +1 radpx, 대상 현재 체력 8% 추가 피해.'}]},
 {id:'PlumBlossom',ko:'매화검',img:'MaeHwa_sword.png',stats:{hp:1000,atk:90},rng:'1 radpx (근접)',
    style:'내공을 쌓아 삼류에서 현경까지 경지를 오르는 검객. 단계가 오를수록 체력과 공격력이 복리로 폭증하고, 익힌 무공이 늘어납니다.',
    skills:[
@@ -1090,7 +1101,7 @@ function gmOpen(){if(!isAdmin)return;csClose();ttClose();admClose();pnClose();sh
 document.getElementById('gmClose').onclick=gmClose;gmScreen.onclick=e=>{if(e.target===gmScreen)gmClose()};
 goldBar.onclick=()=>{if(isAdmin)gmOpen()};
 
-const CLS={Knight:['⚔️','#ffb3a7'],Archer:['🏹','#b6f0a8'],Shielder:['🛡️','#a9d4ff'],Assassin:['🗡️','#d9b3ff'],Gumiho:['🦊','#9ff0ff'],Lucifer:['😈','#ffd1ff'],Gambler:['🎲','#ffb3b3'],SwordMaster:['💠','#a8ecff'],Tower:['🏰','#e3d3a8'],Reaper:['💀','#c9b3ff'],Berserker:['🪓','#ff9a7a'],PlumBlossom:['🌸','#F4AABB'],AzureDragon:['🐉','#8fb4ff'],Financier:['💼','#b9d4ff']};
+const CLS={Knight:['⚔️','#ffb3a7'],Archer:['🏹','#b6f0a8'],Shielder:['🛡️','#a9d4ff'],Assassin:['🗡️','#d9b3ff'],Gumiho:['🦊','#9ff0ff'],Lucifer:['😈','#ffd1ff'],Gambler:['🎲','#ffb3b3'],SwordMaster:['💠','#a8ecff'],Tower:['🏰','#e3d3a8'],Reaper:['💀','#c9b3ff'],Berserker:['🪓','#ff9a7a'],PlumBlossom:['🌸','#F4AABB'],AzureDragon:['🐉','#8fb4ff'],DoubleSword:['⚔️','#9fc8ff'],Financier:['💼','#b9d4ff']};
 
 // ---- rendering ----
 function startSwing(o,a,span,dur){o.sw={t0:performance.now(),dur,a,span}}
@@ -1305,6 +1316,45 @@ function drawPlayer(o,isMe){
  if(o.sz>1){ctx.save();{ctx.translate(o.x,o.y);ctx.scale(o.sz,o.sz);ctx.translate(-o.x,-o.y)}
   try{drawPlayerBody(o,isMe)}finally{ctx.restore()}return}
  drawPlayerBody(o,isMe)}
+// ---- Double Sword ----
+let dsNotes=[],dsFl=[],dsRL=0;
+const dsH=document.createElement('canvas');dsH.id='dsH';dsH.width=132;dsH.height=270;dsH.style.cssText='width:132px;height:270px;position:fixed;left:14px;top:50%;margin-top:-135px;z-index:3;pointer-events:none;display:none';document.body.appendChild(dsH);
+function dsSword(c,x,y,col,al){c.save();c.translate(x,y);c.globalAlpha=al;c.fillStyle=col;c.strokeStyle='#fff';c.lineWidth=1.5;c.beginPath();c.moveTo(-5,-16);c.lineTo(5,-16);c.lineTo(5,8);c.lineTo(0,18);c.lineTo(-5,8);c.closePath();c.fill();c.stroke();c.fillRect(-10,-20,20,4);c.strokeRect(-10,-20,20,4);c.fillRect(-2.5,-34,5,14);c.restore()}
+function dsDraw(){
+ const me=others.get(myId),on=myCls==='DoubleSword'&&!!me&&myRole!==2&&skillbar.style.display==='flex';
+ dsH.style.display=on?'block':'none';if(!on)return;
+ const c=dsH.getContext('2d'),n=performance.now(),Wd=dsH.width,top=40,line=dsH.height-50,len=line-top,F=1800,wy=180/F*len,xs=[36,96],cols=['#8fc8ff','#ffd37a'];
+ c.clearRect(0,0,Wd,dsH.height);
+ for(let l=0;l<2;l++){c.fillStyle='rgba(0,0,0,.38)';c.fillRect(xs[l]-26,top-20,52,dsH.height-top+10);
+  c.fillStyle=dsRL>0?'rgba(255,90,90,.30)':'rgba(255,255,255,.16)';c.fillRect(xs[l]-26,line-wy,52,wy*2);
+  c.strokeStyle=cols[l];c.lineWidth=2;c.beginPath();c.moveTo(xs[l]-26,line);c.lineTo(xs[l]+26,line);c.stroke();
+  c.fillStyle='#fff';c.font='700 11px system-ui,sans-serif';c.textAlign='center';c.fillText(l?'Q':'공격',xs[l],dsH.height-14)}
+ for(let i=dsNotes.length-1;i>=0;i--){const q=dsNotes[i],tt=q.at-n;if(tt<-400){dsNotes.splice(i,1);continue}
+  dsSword(c,xs[q.l],top+(1-tt/F)*len,dsRL>0?'#ff8a8a':cols[q.l],tt<-180?Math.max(0,1+(tt+180)/220):1)}
+ for(let i=dsFl.length-1;i>=0;i--){const f=dsFl[i],k=(n-f.t0)/350;if(k>=1){dsFl.splice(i,1);continue}
+  c.globalAlpha=1-k;c.strokeStyle='#fff';c.lineWidth=3;c.beginPath();c.arc(xs[f.l],line,10+k*26,0,6.283);c.stroke();c.globalAlpha=1}
+ c.fillStyle=dsRL>0?'#ff8a8a':'#fff';c.font='700 13px system-ui,sans-serif';c.textAlign='center';c.fillText(dsRL>0?'R '+(12-dsRL)+' / 12':'검술',Wd/2,14);
+}
+function drawDSwords(o,h,lift){
+ if(!imOk(daggerImg))return;
+ const n=performance.now(),cx=o.x,cy=o.y-h*.5-lift,S=3.6,side=o.face||1,bob=Math.sin(n/260+o.x*.05)*3+(o.moving?Math.sin(o.phase*2)*2:0);
+ for(let i=0;i<2;i++){
+  const sd=i?-side:side;let th=sd>0?-1.25:-Math.PI+1.25,px=cx+sd*30,py=cy+10+bob;
+  const w=o.dsw&&o.dsw[i],k=w?(n-w.t0)/w.dur:2;
+  if(w&&k<1){const base=Math.atan2(.8*Math.sin(w.a),Math.cos(w.a));
+   if(i===0){const e=Math.sin(k*Math.PI);th=base;px=cx+Math.cos(base)*(14+46*e);py=cy+Math.sin(base)*(11+36*e)}
+   else{const e=k<.5?2*k*k:1-Math.pow(-2*k+2,2)/2;th=base+(e-.5)*1.9*1.15;px=cx+Math.cos(th)*14;py=cy+Math.sin(th)*11}}
+  ctx.save();ctx.translate(px,py);ctx.rotate(th+Math.PI/4);ctx.drawImage(daggerImg,0,0,15,15,-1.5*S,-12.5*S,15*S,15*S);ctx.restore()}
+}
+const DSFX={
+ dsthrust(f,k){const c=f.r?'255,110,110':f.big?'255,224,138':'150,200,255';ctx.save();ctx.translate(f.x,f.y);ctx.scale(1,.8);ctx.rotate(f.a);
+  const L=f.len*Math.min(1,k*5+.2),w=f.w*(1-k*.5);ctx.globalAlpha=(1-k)*.95;
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(L*.8,-w);ctx.lineTo(L,0);ctx.lineTo(L*.8,w);ctx.closePath();ctx.fillStyle='rgba('+c+',.45)';ctx.fill();
+  ctx.lineWidth=f.big?4:3;ctx.strokeStyle='rgba(255,255,255,.95)';ctx.stroke();ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(L,0);ctx.lineWidth=2;ctx.stroke();ctx.restore()},
+ dsslash(f,k){const c=f.rr?'255,110,110':f.big?'255,224,138':'255,255,255';ctx.save();ctx.translate(f.x,f.y);ctx.scale(1,.8);
+  ctx.globalAlpha=(1-k)*.9;ctx.beginPath();ctx.moveTo(0,0);ctx.arc(0,0,f.r*(.55+.45*Math.min(1,k*4)),f.a-f.span/2,f.a+f.span/2);ctx.closePath();
+  ctx.fillStyle='rgba('+c+',.4)';ctx.fill();ctx.lineWidth=f.big?4:3;ctx.strokeStyle='rgba(255,255,255,.9)';ctx.stroke();ctx.restore()}
+};
 // ---- Azure Dragon origin form ----
 const AZK=2.6,azoImg=new Image();azoImg.src='blueDragon_origin.png';
 let azBody=null,azBeard=null,azRowC=[];
@@ -1474,6 +1524,7 @@ function drawPlayerBody(o,isMe){
  if(o.cls==='Gamer')drawGamerWeapon(o,h,lift);
  if(o.cls==='Knight'&&o.gd)drawKnightShield(o,h,lift);
  if(o.cls==='Assassin')drawBlade(o,h,lift);
+ if(o.cls==='DoubleSword')drawDSwords(o,h,lift);
  if(o.cls==='Archer'||o.cls==='UnitArc')drawBow(o,h,lift);
  if(o.cls==='Shielder')drawShield(o,h,lift);
  if(o.cls==='Gambler')drawGun(o,h,lift);
@@ -1636,6 +1687,7 @@ function fxOne(f,k){
  if(f.type==='cannon'){drawCannon(f,k);return}
  if(f.type==='txt'){drawTxt(f,k);return}
  if(f.type==='puff'){drawPuff(f,k);return}
+ if(DSFX[f.type]){DSFX[f.type](f,k);return}
  if(AZFX[f.type]){azSafe(()=>AZFX[f.type](f,k));return}
  if(f.type==='smslash'){drawSMSlash(f,k);return}
  if(f.type==='gslash'){drawSMSlash(f,k,gSlashImg);return}
@@ -1857,6 +1909,7 @@ function updateSkillbar(t){
  if(skillbar.style.display!=='flex')return;
  const me=others.get(myId),hs=!!(me&&myCls==='Archer'&&hasteOn(me)),hn=!!(me&&myCls==='Shielder'&&me.hn);
  for(const el of skillbar.children){el.classList.toggle('on',(hs&&el.dataset.k==='E')||(hn&&el.dataset.k==='R')||(myCls==='Gamer'&&el.dataset.k==='R'&&gcS.ch>t));const rem=Math.max(0,skCd[el.dataset.k]-t);el.classList.toggle('cd',rem>0);el.lastChild.textContent=rem>0?Math.ceil(rem/1000):''}
+  dsDraw();if(myCls==='DoubleSword'&&me)skillbar.querySelector('[data-k=R]').classList.toggle('on',dsRL>0);
   if(myCls==='AzureDragon'&&me){const r=skillbar.querySelector('[data-k=R]');r.classList.toggle('on',!!me.az);r.classList.toggle('cd',!me.az&&(me.ag||0)<AZ_MAX);r.lastChild.textContent=''}
 }
 function drawBubble(o,b){
