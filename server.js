@@ -584,7 +584,8 @@ const CLASS_STATS = {
   Reaper: { hp: 1200, dmg: 50, reduce: 0, atkCd: 700 },
   Berserker: { hp: 1200, dmg: 170, reduce: 0, atkCd: 900 },
   PlumBlossom: { hp: 1000, dmg: 90, reduce: 0, atkCd: 800 },
-  AzureDragon: { hp: 1300, dmg: 160, reduce: 0, atkCd: 800 }
+  AzureDragon: { hp: 1300, dmg: 160, reduce: 0, atkCd: 800 },
+  DoubleSword: { hp: 1200, dmg: 140, reduce: 0, atkCd: 900 }
 };
 const statsBase = p => p.cls === 'PlumBlossom' ? { hp: Math.round(1000 * pbMul(p)), dmg: 90 * pbMul(p), reduce: 0, atkCd: 800 } : p.cls === 'Financier' ? { hp: 1000, dmg: p.fDmg || 90, reduce: 0, atkCd: 900 } : p.cls === 'Lucifer' ? { hp: lForm(p).hp, dmg: lForm(p).dmg, reduce: 0, atkCd: p.lf === 'd' && Date.now() < p.libUntil ? LUC.lib.atkCd : lForm(p).atkCd } : p.cls === 'Berserker' && !axeHeld(p) ? Object.assign({}, CLASS_STATS.Berserker, { dmg: 50 }) : CLASS_STATS[p.cls] || BASE;
 const statsOf = p => { const s = statsBase(p); return p.pw && p.pw !== 1 ? Object.assign({}, s, { atkCd: s.atkCd / p.pw }) : s; };
@@ -788,6 +789,7 @@ function resetCombat(p) {
   p.axes = p.cls === 'Berserker' ? [{ s: 0, x: 0, y: 0, a: 0, d: 0 }] : []; p.bRUntil = 0;
   p.pw = 1; p.bm = 0;
   p.pbD = p.pbA = p.pbStage = 0; p.pbCd = {}; p.pbCmd = null; p.pbCh = null; p.pbResume = null; p.pbBonus = false; p.pbBn = 0; p.pbRe = {}; p.pbFly = null; p.pbBlockUntil = p.pbSlowUntil = 0; p.pbSlowMul = 1; p.pbKey = ''; p.pbSw = null; pbClean(p.id);
+  p.dsN = []; p.dsR = 0; p.dsT = [0, 0]; send(p.ws, { t: 'dsclr' });
   p.azUntil = 0; p.azOn = false; p.shield = p.shUntil = 0; p.azAir = null; p.azG = p.cls === 'AzureDragon' ? AZ.g0 : 0;
   p.lf = ''; p.lPend = p.lUsed = false; p.beam = p.pure = p.sanct = null; p.libUntil = p.dmUntil = 0; p.dmList = [];
   p.mh = p.hp = statsOf(p).hp;
@@ -980,6 +982,7 @@ function doAttack(p, m) {
   if (p.cls === 'Gamer') return gamerAttack(p, m, now);
   if (p.cls === 'Celestial') return celestialAttack(p, m, now);
   if (p.cls === 'AzureDragon') return azureAttack(p, m, now);
+  if (p.cls === 'DoubleSword') return dsAttack(p, m, now);
   if (now < p.atkReady) return;
   const st = statsOf(p), o = originOf(p, m), lag = lagOf(m);
   p.atkReady = now + st.atkCd / atkSpeed(p, now);
@@ -1028,6 +1031,7 @@ function runSkill(p, k, m) {
   else if (p.cls === 'Reaper') reaperSkill(p, k, m, now);
   else if (p.cls === 'Berserker') berserkerSkill(p, k, m, now);
   else if (p.cls === 'PlumBlossom') plumSkill(p, k, m, now);
+  else if (p.cls === 'DoubleSword') dsSkill(p, k, m, now);
   else if (p.cls === 'AzureDragon') azureSkill(p, k, m, now);
 }
 function archerSkill(p, k, m, now) {
@@ -1166,6 +1170,7 @@ function assassinSkill(p, k, m, now) {
 }
 function dashHits(p, D, px, py, now) {
   if (D.az) return azDashHits(p, D, px, py, now);
+  if (D.ds) return dsDashHits(p, D, now);
   let any = false;
   for (const t of targetsOf(p)) {
     if (D.hit.has(t.id)) continue;
@@ -2968,9 +2973,120 @@ function azureSkill(p, k, m, now) {
   p.x = o.x; p.y = o.y;
   p.dash = { az: 1, sx: o.x, sy: o.y, ex, ey: egy * 0.8, a, t0: now, ms: AZ.E.dashMs, lag, hit: new Set() };
 }
+// ---- Double Sword ----
+const DS = {
+  atk: { range: 1.5 * RADPX, hw: 36, big: 1.5, dmgMul: 1.3 },
+  Q: { cd: 900, r: 1.3 * RADPX, span: 110 * RAD, dmg: 140 },
+  E: { cd: 12000, dist: 3 * RADPX, step: RADPX, dashMs: 300 },
+  R: { cd: 25000, need: 12, rng: RADPX, rad: RADPX, bleed: 3000, hpPct: 0.08 },
+  note: { fall: 1800, win: 180, gap: 1500, gapR: 750 }
+};
+const dsRt = m => Math.min(MAX_LAG, Math.max(0, Number(m && m.rt) || 0));
+function dsJudge(p, lane, tj) {
+  let bi = -1, bd = DS.note.win + 1;
+  for (let i = 0; i < p.dsN.length; i++) { const n = p.dsN[i]; if (n.l !== lane) continue; const d = Math.abs(tj - n.at); if (d < bd) { bd = d; bi = i; } }
+  if (bi < 0) return null;
+  const n = p.dsN.splice(bi, 1)[0];
+  send(p.ws, { t: 'dsx', id: n.id });
+  const R = p.dsR > 0;
+  if (R) { p.dsR--; send(p.ws, { t: 'dsr', n: p.dsR }); }
+  return { R };
+}
+function dsStab(p, ox, oy, a, now, lagT, tj) {
+  const nh = dsJudge(p, 0, tj);
+  let L = DS.atk.range, hw = DS.atk.hw, mul = 1;
+  if (nh) { L *= DS.atk.big; hw *= DS.atk.big; mul = DS.atk.dmgMul; if (nh.R) L += DS.R.rng; }
+  const gx = ox, gy = oy / 0.8, ex = gx + Math.cos(a) * L, ey = gy + Math.sin(a) * L, dmg = statsOf(p).dmg * mul;
+  broadcast({ t: 'fx', type: 'dsthrust', by: p.id, x: ox, y: oy, a, len: L, w: hw, big: nh ? 1 : 0, r: nh && nh.R ? 1 : 0, dur: 320 });
+  let any = false;
+  for (const t of targetsOf(p)) {
+    const tp = posAt(t, lagT);
+    if (segDist(tp.x, tp.y / 0.8, gx, gy, ex, ey) > hw + (t.hr || 0)) continue;
+    dmgTo(t, dmg, now, { x: ox, y: oy, by: p, basic: true }); any = true;
+    if (nh && nh.R && t.role === 1) applyBleed(t, DS.R.bleed, now, p);
+  }
+  return any;
+}
+function dsSlash(p, ox, oy, a, now, lagT, tj) {
+  const nh = dsJudge(p, 1, tj);
+  let r = DS.Q.r, mul = 1;
+  if (nh) { r *= DS.atk.big; mul = DS.atk.dmgMul; if (nh.R) r += DS.R.rad; }
+  broadcast({ t: 'fx', type: 'dsslash', by: p.id, x: ox, y: oy, a, span: DS.Q.span, r, big: nh ? 1 : 0, rr: nh && nh.R ? 1 : 0, dur: 380 });
+  let any = false;
+  for (const t of targetsOf(p)) {
+    const tp = posAt(t, lagT);
+    if (!inConeAt(ox, oy, a, tp.x, tp.y, r, DS.Q.span, t.hr || 0)) continue;
+    const extra = nh && nh.R && t.role === 1 && Number.isFinite(t.hp) ? Math.max(1, Math.round(t.hp * DS.R.hpPct)) : 0;
+    dmgTo(t, DS.Q.dmg * mul, now, { x: ox, y: oy, by: p }); any = true;
+    if (extra && t.hp > 0) dmgTo(t, extra, now, { x: ox, y: oy, by: p, type: 'pierce', fixed: true });
+  }
+  return any;
+}
+function dsAttack(p, m, now) {
+  if (now < p.atkReady) return;
+  const st = statsOf(p), o = originOf(p, m), lag = lagOf(m);
+  p.atkReady = now + st.atkCd / atkSpeed(p, now);
+  breakStealth(p);
+  dsStab(p, o.x, o.y, p.aim, now, now - lag, now - dsRt(m));
+  checkRoundEnd();
+}
+function dsDashHits(p, D, now) {
+  const total = Math.floor(D.len / DS.E.step + 1e-6), trav = Math.hypot(p.x - D.sx, (p.y - D.sy) / 0.8);
+  let any = false;
+  while (D.n < total && trav + 1e-6 >= (D.n + 1) * DS.E.step) {
+    D.n++;
+    const f = D.len ? D.n * DS.E.step / D.len : 1, x = D.sx + (D.ex - D.sx) * f, y = D.sy + (D.ey - D.sy) * f;
+    if (dsStab(p, x, y, D.a, now, now - D.lag, now - D.jl)) any = true;
+    if (dsSlash(p, x, y, D.a, now, now - D.lag, now - D.jl)) any = true;
+  }
+  return any;
+}
+function dsSkill(p, k, m, now) {
+  const o = originOf(p, m), lag = lagOf(m);
+  if (k === 'R') {
+    if (p.dsR > 0) return;
+    p.dsR = DS.R.need; p.cdR = now + DS.R.cd; send(p.ws, { t: 'cd', k: 'R', ms: DS.R.cd }); send(p.ws, { t: 'dsr', n: p.dsR });
+    p.dsT = [Math.min(p.dsT[0] || 0, now + 300), Math.min(p.dsT[1] || 0, now + 300 + DS.note.gapR / 2)];
+    broadcast({ t: 'fx', type: 'ring', x: o.x, y: o.y, r: 0.9 * RADPX, c: '#ff5a5a', dur: 600 });
+    return;
+  }
+  breakStealth(p);
+  if (k === 'Q') {
+    p.cdQ = now + DS.Q.cd; send(p.ws, { t: 'cd', k: 'Q', ms: DS.Q.cd });
+    dsSlash(p, o.x, o.y, p.aim, now, now - lag, now - dsRt(m));
+    checkRoundEnd();
+    return;
+  }
+  const a = p.aim, gx = o.x, gy = o.y / 0.8, S = DS.E;
+  const inside = d => { const px = gx + Math.cos(a) * d, py = (gy + Math.sin(a) * d) * 0.8; return ndist((px - CX) / RX, (py - CY) / RY) <= 1 && walkAt(px, py); };
+  let len = S.dist;
+  if (solidMap()) { let l = 0; while (l + 4 <= S.dist && inside(l + 4)) l += 4; len = l; } else while (len > 0 && !inside(len)) len -= 5;
+  len = Math.max(0, len);
+  const ex = gx + Math.cos(a) * len, egy = gy + Math.sin(a) * len;
+  p.cdE = now + S.cd; send(p.ws, { t: 'cd', k: 'E', ms: S.cd });
+  broadcast({ t: 'fx', type: 'dash', by: p.id, x: o.x, y: o.y, x2: ex, y2: egy * 0.8, a, span: ATK.span, dur: S.dashMs + 150, follow: 1, c: 'rgba(130,190,255,.55)' });
+  p.x = o.x; p.y = o.y;
+  p.dash = { ds: 1, sx: o.x, sy: o.y, ex, ey: egy * 0.8, a, t0: now, ms: S.dashMs, lag, jl: dsRt(m), len, n: 0, hit: new Set() };
+}
+function stepDS(now) {
+  const N = DS.note;
+  for (const p of players.values()) {
+    if (p.cls !== 'DoubleSword' || p.ai || p.skel || !p.ws) continue;
+    if (!inPlay(p)) { if (p.dsN && p.dsN.length) { p.dsN = []; send(p.ws, { t: 'dsclr' }); } continue; }
+    const gap = p.dsR > 0 ? N.gapR : N.gap;
+    if (!p.dsT[0]) p.dsT = [now + 600, now + 600 + gap / 2];
+    for (let l = 0; l < 2; l++) if (now >= p.dsT[l]) {
+      const n = { id: ++dsSeq, l, at: now + N.fall };
+      p.dsN.push(n); p.dsT[l] = now + gap;
+      send(p.ws, { t: 'dsn', id: n.id, l, ms: N.fall });
+    }
+    for (let i = p.dsN.length - 1; i >= 0; i--) if (now > p.dsN[i].at + N.win + MAX_LAG + 60) p.dsN.splice(i, 1);
+  }
+}
+let dsSeq = 0;
 // ---- AI players ----
-const CLASS_LIST = ['Knight', 'Archer', 'Shielder', 'Assassin', 'Gumiho', 'Lucifer', 'Gambler', 'SwordMaster', 'Tower', 'Financier', 'Gamer', 'Celestial', 'Reaper', 'Berserker', 'PlumBlossom', 'AzureDragon'];
-const BOT_RANGE = { Knight: 95, Archer: 520, Shielder: 95, Assassin: 90, Gumiho: 340, Lucifer: 340, Gambler: 420, SwordMaster: 95, Tower: 100, Financier: 95, Gamer: 95, Celestial: 95, Reaper: 130, Berserker: 95, PlumBlossom: 95, AzureDragon: 95 };
+const CLASS_LIST = ['Knight', 'Archer', 'Shielder', 'Assassin', 'Gumiho', 'Lucifer', 'Gambler', 'SwordMaster', 'Tower', 'Financier', 'Gamer', 'Celestial', 'Reaper', 'Berserker', 'PlumBlossom', 'AzureDragon', 'DoubleSword'];
+const BOT_RANGE = { Knight: 95, Archer: 520, Shielder: 95, Assassin: 90, Gumiho: 340, Lucifer: 340, Gambler: 420, SwordMaster: 95, Tower: 100, Financier: 95, Gamer: 95, Celestial: 95, Reaper: 130, Berserker: 95, PlumBlossom: 95, AzureDragon: 95, DoubleSword: 140 };
 const nextBotNo = () => { const used = new Set([...players.values()].filter(q => q.ai).map(q => q.name)); let n = 1; while (used.has('AI ' + n)) n++; return n; };
 const randClass = cur => { const l = CLASS_LIST.filter(c => c !== cur && !ADMIN_ONLY.has(c)); return l[Math.floor(Math.random() * l.length)]; };
 function addBot(cls, iq) {
@@ -3717,7 +3833,7 @@ setInterval(() => {
   stepSanct(now);
   stepArrows(dt, now);
   stepBombs(now);
-  stepUnits(dt, now); stepBalls(now); stepCelestial(dt, now); stepGamer(now); stepSouls(); stepBerserker(dt, now); stepPlum(dt, now); stepAzure(now); placeDummies();
+  stepUnits(dt, now); stepBalls(now); stepCelestial(dt, now); stepGamer(now); stepSouls(); stepBerserker(dt, now); stepPlum(dt, now); stepAzure(now); stepDS(now); placeDummies();
   } catch (e) { tickErr(e); }
   try {
   if (process.env.NET_TEST_FOG === '1' && phase === 'round' && now - (tickStat.fogT || 0) > 2500) { tickStat.fogT = now; const fo = [...players.values()].find(q => q.role === 1 && q.joined && !q.ai); if (fo) pbZones.push({ id: ++pbSeq, owner: fo.id, gx: 0, gy: CY / 0.8, a: 0, c: 1, s: 0, len: 4000, w: 4000, mul: 1, fog: true, until: now + 1200 }); } // test-only hook
