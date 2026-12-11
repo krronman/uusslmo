@@ -585,7 +585,7 @@ const CLASS_STATS = {
   Berserker: { hp: 1200, dmg: 170, reduce: 0, atkCd: 900 },
   PlumBlossom: { hp: 1000, dmg: 90, reduce: 0, atkCd: 800 },
   AzureDragon: { hp: 1300, dmg: 160, reduce: 0, atkCd: 800 },
-  DoubleSword: { hp: 1200, dmg: 140, reduce: 0, atkCd: 900 }
+  DoubleSword: { hp: 1200, dmg: 110, reduce: 0, atkCd: 600 }
 };
 const statsBase = p => p.cls === 'PlumBlossom' ? { hp: Math.round(1000 * pbMul(p)), dmg: 90 * pbMul(p), reduce: 0, atkCd: 800 } : p.cls === 'Financier' ? { hp: 1000, dmg: p.fDmg || 90, reduce: 0, atkCd: 900 } : p.cls === 'Lucifer' ? { hp: lForm(p).hp, dmg: lForm(p).dmg, reduce: 0, atkCd: p.lf === 'd' && Date.now() < p.libUntil ? LUC.lib.atkCd : lForm(p).atkCd } : p.cls === 'Berserker' && !axeHeld(p) ? Object.assign({}, CLASS_STATS.Berserker, { dmg: 50 }) : CLASS_STATS[p.cls] || BASE;
 const statsOf = p => { const s = statsBase(p); return p.pw && p.pw !== 1 ? Object.assign({}, s, { atkCd: s.atkCd / p.pw }) : s; };
@@ -1445,7 +1445,7 @@ function luciferSkill(p, k, m, now) {
 }
 // ---- Financier ----
 const FIN = {
-  passive: { ms: 5000, mul: 1.04, hpMul: 1.03 },
+  passive: { ms: 4000, mul: 1.04, hpMul: 1.03 },
   Q: { cd: 500, cost: 100, pick: 48 },
   E: { cd: 15000, min: 100, cost: 100, ms: 2000 },
   R: { cd: 25000, ms: 10000, drain: 70, hpMul: 1.2, heal: 1200, atkMul: 1.15 }
@@ -1651,9 +1651,8 @@ function smStrike(p, o, lag, now, aura, mult) {
   checkRoundEnd();
 }
 function smCastQ(p, o, lag, now, mult, viaE) {
-  const Q = SM.Q, spec = { a: p.aim, dmg: Math.round(Q.dmg * mult), hpPct: Q.pct * mult, spd: Q.spd, range: Q.range, radius: Q.radius, pierce: false, kind: 'smq', type: 'magic' };
+  const Q = SM.Q, spec = { a: p.aim, dmg: Math.round(Q.dmg * mult), hpPct: Q.pct * mult, spd: Q.spd, range: Q.range, radius: Q.radius, pierce: true, kind: 'smq', type: 'magic' };
   Object.assign(spec, { noArena: true, range: offMapRange(o.x, o.y, p.aim, 1) });
-  if (viaE) spec.pierce = true;
   spawnArrow(p, o, lag, now, spec);
 }
 function swordmasterAttack(p, m, now) {
@@ -2976,10 +2975,10 @@ function azureSkill(p, k, m, now) {
 // ---- Double Sword ----
 const DS = {
   atk: { range: 1.5 * RADPX, hw: 36, big: 1.5, dmgMul: 1.3 },
-  Q: { cd: 900, r: 1.3 * RADPX, span: 110 * RAD, dmg: 140 },
+  Q: { cd: 900, r: 1.3 * RADPX, span: 110 * RAD, dmg: 110, dash: RADPX, dashMs: 120 },
   E: { cd: 12000, dist: 3 * RADPX, step: RADPX, dashMs: 300 },
-  R: { cd: 25000, need: 12, rng: RADPX, rad: RADPX, bleed: 3000, hpPct: 0.08 },
-  note: { fall: 1800, win: 180, gap: 1500, gapR: 750 }
+  R: { cd: 25000, need: 12, rng: RADPX, rad: RADPX, bleed: 2000, hpPct: 0.08 },
+  note: { fall: 1800, win: 180, gap: [600, 1400], gapR: [600, 800] }
 };
 const dsRt = m => Math.min(MAX_LAG, Math.max(0, Number(m && m.rt) || 0));
 function dsJudge(p, lane, tj) {
@@ -3020,6 +3019,10 @@ function dsSlash(p, ox, oy, a, now, lagT, tj) {
     dmgTo(t, DS.Q.dmg * mul, now, { x: ox, y: oy, by: p }); any = true;
     if (extra && t.hp > 0) dmgTo(t, extra, now, { x: ox, y: oy, by: p, type: 'pierce', fixed: true });
   }
+  if (nh && nh.R && !p.dash) {
+    const v = DS.Q.dash / (DS.Q.dashMs / 1000);
+    p.kbUntil = now + DS.Q.dashMs; p.kbx = Math.cos(a) * v; p.kby = Math.sin(a) * v;
+  }
   return any;
 }
 function dsAttack(p, m, now) {
@@ -3046,7 +3049,7 @@ function dsSkill(p, k, m, now) {
   if (k === 'R') {
     if (p.dsR > 0) return;
     p.dsR = DS.R.need; p.cdR = now + DS.R.cd; send(p.ws, { t: 'cd', k: 'R', ms: DS.R.cd }); send(p.ws, { t: 'dsr', n: p.dsR });
-    p.dsT = [Math.min(p.dsT[0] || 0, now + 300), Math.min(p.dsT[1] || 0, now + 300 + DS.note.gapR / 2)];
+    p.dsT[0] = Math.min(p.dsT[0] || 0, Math.max(now + 300, (p.dsT[1] || 0) + DS.note.gap[0]));
     broadcast({ t: 'fx', type: 'ring', x: o.x, y: o.y, r: 0.9 * RADPX, c: '#ff5a5a', dur: 600 });
     return;
   }
@@ -3074,10 +3077,10 @@ function stepDS(now) {
     if (p.cls !== 'DoubleSword' || p.ai || p.skel || !p.ws) continue;
     if (!inPlay(p)) { if (p.dsN && p.dsN.length) { p.dsN = []; send(p.ws, { t: 'dsclr' }); } continue; }
     const gap = p.dsR > 0 ? N.gapR : N.gap;
-    if (!p.dsT[0]) p.dsT = [now + 600, now + 600 + gap / 2];
-    for (let l = 0; l < 2; l++) if (now >= p.dsT[l]) {
-      const n = { id: ++dsSeq, l, at: now + N.fall };
-      p.dsN.push(n); p.dsT[l] = now + gap;
+    if (!p.dsT[0]) p.dsT = [now + gap[0], 0];
+    if (now >= p.dsT[0]) {
+      const l = Math.random() < 0.5 ? 0 : 1, n = { id: ++dsSeq, l, at: now + N.fall };
+      p.dsN.push(n); p.dsT[1] = now; p.dsT[0] = now + gap[0] + Math.random() * (gap[1] - gap[0]);
       send(p.ws, { t: 'dsn', id: n.id, l, ms: N.fall });
     }
     for (let i = p.dsN.length - 1; i >= 0; i--) if (now > p.dsN[i].at + N.win + MAX_LAG + 60) p.dsN.splice(i, 1);
